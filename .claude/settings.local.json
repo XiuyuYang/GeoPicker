@@ -1,0 +1,25 @@
+{
+  "permissions": {
+    "allow": [
+      "WebSearch",
+      "WebFetch(domain:github.com)",
+      "Bash(where python:*)",
+      "Bash(where maya:*)",
+      "Bash(python -m venv .venv)",
+      "Bash(.venv/Scripts/python.exe -m pip install -r requirements.txt)",
+      "Bash(\"C:/Users/45556/MayaMCP/.venv/Scripts/python.exe\" -c \"import mcp; print\\(''mcp ok''\\)\")",
+      "Bash(python -c \":*)",
+      "mcp__MayaMCP__list_objects_by_type",
+      "Bash(claude mcp:*)",
+      "Bash(git clone:*)",
+      "Bash(bash setup:*)",
+      "Bash(npx --version)",
+      "Bash(npm install:*)",
+      "Bash(powershell.exe -Command \"Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing; $screen = [System.Windows.Forms.Screen]::PrimaryScreen; $bmp = New-Object System.Drawing.Bitmap\\($screen.Bounds.Width, $screen.Bounds.Height\\); $g = [System.Drawing.Graphics]::FromImage\\($bmp\\); $g.CopyFromScreen\\($screen.Bounds.Location, [System.Drawing.Point]::Empty, $screen.Bounds.Size\\); $bmp.Save\\(''C:\\\\tmp\\\\screenshot.png''\\); $g.Dispose\\(\\); $bmp.Dispose\\(\\); Write-Output ''OK''\")",
+      "Bash(powershell.exe -ExecutionPolicy Bypass -File \"C:\\\\tmp\\\\screenshot.ps1\")",
+      "Bash(powershell.exe -ExecutionPolicy Bypass -File \"C:\\\\tmp\\\\screenshot.ps1\" -Region \"right\")",
+      "Bash(powershell.exe -ExecutionPolicy Bypass -File \"C:\\\\tmp\\\\screenshot.ps1\" -Region \"2000,80,800,700\")",
+      "mcp__MayaMCP__create_object"
+    ]
+  }
+}

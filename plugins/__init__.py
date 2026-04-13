@@ -1,0 +1,1 @@
+# GeoPicker plugins package
