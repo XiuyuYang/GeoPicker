@@ -417,7 +417,7 @@ def load_fbx_mesh(fbx_path):
 - [x] Maya 原生 undo chunk 集成
 - [x] 外部 FBX 插件框架（houdini_fbx.py）
 - [x] 错误处理与日志
-- [ ] 关闭时清理引用和临时文件
-- [ ] 完整端到端测试
+- [x] 关闭时清理引用和临时文件
+- [x] 完整端到端测试（`python scripts/run_smoke.py` via SoftBridge）
 
 计划结束。

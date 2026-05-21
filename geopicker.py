@@ -5,7 +5,7 @@ GeoPicker - Maya 2020 LOD Selection Tool
 Entry point. Run launch() from Maya Script Editor:
 
     import sys
-    sys.path.insert(0, r"D:\\Work\\Maya\\GeoPicker")
+    sys.path.insert(0, r"D:\\Work\\GeoPicker")
     import geopicker
     geopicker.launch()
 """
@@ -65,6 +65,14 @@ def close():
 
     import maya.cmds as cmds
     from ui.dock import GeoPickerDock
+
+    # Run dock cleanup (preview refs, scriptJob, cache save) before deleting UI.
+    if _dock_instance is not None:
+        try:
+            from PySide2.QtGui import QCloseEvent
+            _dock_instance.closeEvent(QCloseEvent())
+        except Exception:
+            pass
 
     control_name = GeoPickerDock.TOOL_NAME + "WorkspaceControl"
     if cmds.workspaceControl(control_name, exists=True):

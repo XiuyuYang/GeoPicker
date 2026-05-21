@@ -168,12 +168,22 @@ Plugin panels use proper encapsulation: `PluginPanel.reset()` and `LodView.get_p
 
 ### Source Path
 
-All source lives in:
+Primary dev checkout:
 ```
-C:\Users\45556\OneDrive\文档\Claude\Projects\GeoPicker\
+D:\Work\GeoPicker\
 ```
 
-The stub launcher at `C:\Users\45556\Documents\maya\2020\scripts\geopicker_launch.py`
-uses `io.open` + `exec(compile(...))` to load `launch.py` from the OneDrive path,
-bypassing the Python 2.7 `execfile` limitation with Chinese-character paths.
-No file copying to any secondary directory is needed.
+`launch.py` uses `os.path.dirname(__file__)` — no hardcoded path. Run inside Maya:
+```python
+execfile(r"D:\Work\GeoPicker\launch.py")   # Py2 Script Editor
+```
+
+Legacy OneDrive copy may still exist; prefer `D:\Work\GeoPicker` for git + smoke tests.
+
+### Smoke Test
+
+Requires Maya with `scripts/mayabridge_server.py` running (port 50012):
+```bash
+python scripts/run_smoke.py
+```
+verify: exit 0, `temp/smoke_report.json` has `"ok": true`.

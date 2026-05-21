@@ -1,15 +1,22 @@
 # -*- coding: utf-8 -*-
+"""
+GeoPicker dev launcher — run inside Maya Script Editor.
+
+Reloads modules, cleans old scriptJobs / workspaceControls, then launches.
+"""
+from __future__ import print_function
 import sys
 import os
 import maya.cmds as cmds
 
-# \u6587\u6863 = 文档  (unicode escape 避免 Python2 编码问题)
-_ROOT = u"C:\\Users\\45556\\OneDrive\\\u6587\u6863\\Claude\\Projects\\GeoPicker"
+_ROOT = os.path.dirname(os.path.abspath(__file__))
+if isinstance(_ROOT, bytes):
+    _ROOT = _ROOT.decode(sys.getfilesystemencoding() or "mbcs")
 
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
-# ---- 1. 杀掉所有旧 GeoPicker scriptJob ----
+# ---- 1. Kill old GeoPicker scriptJobs ----
 try:
     for _job_str in cmds.scriptJob(listJobs=True) or []:
         if "selection_watcher" in _job_str or "GeoPicker" in _job_str \
@@ -24,14 +31,14 @@ try:
 except Exception:
     pass
 
-# ---- 2. 清理旧 workspaceControl ----
+# ---- 2. Remove old workspaceControls ----
 for _name in ["GeoPicker", "GeoPickerWorkspaceControl",
               "GeoPickerWorkspaceControlWorkspaceControl"]:
     if cmds.workspaceControl(_name, exists=True):
         cmds.deleteUI(_name)
         print("[GeoPicker] Removed: " + _name)
 
-# ---- 3. 删除旧 .pyc 文件，确保加载最新源码 ----
+# ---- 3. Delete .pyc so Maya loads fresh source ----
 for _dirpath, _dirnames, _filenames in os.walk(_ROOT):
     for _fname in _filenames:
         if _fname.endswith(".pyc"):
@@ -40,12 +47,12 @@ for _dirpath, _dirnames, _filenames in os.walk(_ROOT):
             except Exception:
                 pass
 
-# ---- 4. 强制重载所有模块 ----
+# ---- 4. Force-reload GeoPicker modules ----
 for _mod in list(sys.modules.keys()):
     if _mod == "geopicker" or _mod.startswith("core.") or \
        _mod.startswith("ui.") or _mod.startswith("plugins."):
         del sys.modules[_mod]
 
-# ---- 5. 启动 ----
+# ---- 5. Launch ----
 import geopicker
 geopicker.launch()
