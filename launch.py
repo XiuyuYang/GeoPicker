@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
 """
-GeoPicker dev launcher — run inside Maya Script Editor.
+GeoPicker launcher — run inside Maya Script Editor (Python tab).
 
 Reloads modules, cleans old scriptJobs / workspaceControls, then launches.
+This is the only supported entry point.
 """
 from __future__ import print_function
 import sys

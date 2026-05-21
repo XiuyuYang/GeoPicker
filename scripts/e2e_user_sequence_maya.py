@@ -24,7 +24,7 @@ import maya.cmds as cmds
 SCENE = u"C:/Users/45556/OneDrive/\u6587\u6863/maya/projects/default/scenes/ReduceScene.mb"
 WORK = os.path.join(tempfile.gettempdir(), "GeoPicker_e2e_user")
 POLY = "maya_polyreduce"
-BUILD_EXPECT = "2026-05-21-queue-pos-fix"
+BUILD_EXPECT = "2026-05-21-cleanup"
 
 
 def outliner_state():

@@ -2,19 +2,18 @@
 """
 GeoPicker - Maya 2020 LOD Selection Tool
 =========================================
-Entry point. Run from Maya Script Editor (main thread only):
+Entry point. In Maya Script Editor run launch.py (recommended):
 
-    import sys
+    import sys, os
     sys.path.insert(0, r"D:\\Work\\GeoPicker")
-    import geopicker
-    geopicker.launch()
+    execfile(os.path.join(r"D:\\Work\\GeoPicker", "launch.py"))
 """
 
 import sys
 import os
 
 TOOL_ROOT = os.path.dirname(os.path.abspath(__file__))
-BUILD_ID = "2026-05-21-queue-pos-fix"
+BUILD_ID = "2026-05-21-cleanup"
 
 
 def _ensure_path():
@@ -114,7 +113,7 @@ def _launch_impl(force_new=False):
 
     try:
         from core.preview_manager import PreviewManager
-        PreviewManager()._remove_stale_preview_nodes()
+        PreviewManager().cleanup_scene()
     except Exception:
         pass
 

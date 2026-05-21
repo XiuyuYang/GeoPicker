@@ -51,28 +51,6 @@ _CHIP_FAILED   = "#c45656"
 _CHIP_PENDING  = "rgba(255,255,255,40)"
 
 
-class _NoopProgress(QtWidgets.QWidget):
-    """A zero-size stand-in for the old QProgressBar.
-
-    The progress UI is now driven by the chip strip; the legacy code
-    still calls setValue/setVisible on this attribute, so we accept those
-    calls and ignore them.  Crucially, this is a child of the dock — it
-    cannot become a free-floating popup window the way a parentless
-    QProgressBar would when made visible.
-    """
-    def __init__(self, parent=None):
-        super(_NoopProgress, self).__init__(parent)
-        self.setFixedSize(0, 0)
-        self.hide()
-
-    def setValue(self, _v):
-        return
-
-    def setVisible(self, _v):
-        # Always stay hidden, regardless of caller intent.
-        super(_NoopProgress, self).setVisible(False)
-
-
 class _StatusLabel(QtWidgets.QLabel):
     def set_ok(self, text):
         self.setText(text)
@@ -354,9 +332,7 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
 
         # The Maya selection active when the user clicked "Generate".
         # Usually the top-level group (e.g. |TestGroup).  Used as the
-        # preferred restore target so that _restore_user_sel() always
-        # ends up back at the group even after individual meshes are
-        # replaced and moved to _GeoPicker_Originals.
+        # Maya selection captured when the user clicked Generate.
         self._gen_sel         = []
 
         # Deferred auto-navigation target (-1 = none pending)
@@ -582,11 +558,6 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self._status_label.set_dim(u"请在 Maya 中选择模型")
         self._status_label.hide()
 
-        # Replaced by the chip strip; we keep a stub object that swallows
-        # setValue/setVisible calls so legacy code paths don't pop up a
-        # floating progress window.
-        self._progress_bar = _NoopProgress(self)
-
         # Header navigation buttons (still wired but hidden in the new UI).
         self._prev_btn = self._nav_button(u"◀")
         self._prev_btn.setParent(self)
@@ -729,7 +700,7 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             # only GeoPicker-internal nodes (preview ref, originals group) are
             # selected; updating _user_sel in that case would overwrite the real
             # user selection (TestGroup) with an internal node path that will be
-            # gone by the time _restore_user_sel() is called.
+            # gone before deferred navigation runs.
             if batch_list and msg:
                 self._user_sel = cmds.ls(selection=True, long=True) or []
 
@@ -824,8 +795,6 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             pass
         try:
             self._generate_btn.setEnabled(False)
-            self._progress_bar.setValue(0)
-            self._progress_bar.setVisible(True)
             self._status_label.set_info(u"重新生成… (0/{0})".format(n_plugins))
         except RuntimeError:
             pass
@@ -838,7 +807,6 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             _done[0] += 1
             pct = int(100.0 * _done[0] / n_plugins) if n_plugins else 100
             try:
-                self._progress_bar.setValue(pct)
                 self._status_label.set_info(
                     u"重新生成… ({0}/{1})".format(_done[0], n_plugins)
                 )
@@ -875,11 +843,6 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
                         break
                 if main_idx is not None:
                     main_batch[main_idx]["tasks"] = mini_batch[0]["tasks"]
-
-            try:
-                self._progress_bar.setValue(100)
-            except RuntimeError:
-                pass
 
             # Selection is preserved by load_fbx_mesh / replace_manager;
             # nothing to do here.
@@ -1022,7 +985,6 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             self._refresh_header()
             self._show_current_results()
         finally:
-            self._restore_user_sel()
             self._suppress_watcher = False
 
     def _go_next(self):
@@ -1044,19 +1006,7 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             self._refresh_header()
             self._show_current_results()
         finally:
-            self._restore_user_sel()
             self._suppress_watcher = False
-
-    def _restore_user_sel(self):
-        """No-op stub kept for backwards compatibility.
-
-        The plugin used to forcibly restore the Maya selection after every
-        operation, which the user perceived as the tool "hijacking" their
-        selection.  We now rely on the lower-level managers (PreviewManager,
-        ReplaceManager, load_fbx_mesh) to preserve / restore selection
-        themselves, so this method intentionally does nothing.
-        """
-        return
 
     def _clear_preview_and_selection(self):
         """Hide preview for queue navigation; restore source visibility."""
@@ -1107,29 +1057,6 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
 
         return nodes
 
-    def _purge_preview_slot(self):
-        """Force-remove preview reference + DAG node."""
-        if self._preview_mgr is not None:
-            try:
-                self._preview_mgr.remove_preview_after_replace()
-            except Exception:
-                pass
-        for ref_name in ("GeoPickerPreviewRef", "GeoPickerPreviewRefRN"):
-            if cmds.objExists(ref_name) and cmds.nodeType(ref_name) == "reference":
-                try:
-                    cmds.file(unloadReference=ref_name)
-                except Exception:
-                    pass
-                try:
-                    cmds.file(ref_name, removeReference=True)
-                except Exception:
-                    pass
-        for node in cmds.ls("|_GeoPicker_Preview", long=True) or []:
-            try:
-                cmds.delete(node)
-            except Exception:
-                pass
-
     def _finish_batch_queue(self):
         """
         Last queue item replaced: delete preview entirely and show *_new mesh.
@@ -1137,7 +1064,11 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         _prev = self._suppress_watcher
         self._suppress_watcher = True
         try:
-            self._purge_preview_slot()
+            if self._preview_mgr is not None:
+                try:
+                    self._preview_mgr.purge_preview_slot()
+                except Exception:
+                    pass
             self._lod_view.set_panel_selected(None)
             nodes = self._collect_replaced_nodes_for_batch()
             for n in nodes:
@@ -1196,7 +1127,7 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         # Capture current selection, but exclude GeoPicker internal nodes
         # (preview references, Originals group) that may be selected after a
         # panel click.  Fall back to _user_sel when the raw snapshot is empty
-        # after filtering so _restore_user_sel() always targets a real asset.
+        # after filtering.
         raw_sel   = cmds.ls(selection=True, long=True) or []
         saved_sel = [n for n in raw_sel
                      if "_GeoPickerPreview" not in n
@@ -1227,14 +1158,11 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         # Reset UI
         self._lod_view.reset_all()
         self._generate_btn.setEnabled(False)
-        self._progress_bar.setValue(0)
-        self._progress_bar.setVisible(True)
         self._status_label.set_info(
             u"正在生成… (0/{0})".format(self._lod_manager.total_count)
         )
         self._refresh_header()
 
-        # Snapshot the group selection for _restore_user_sel priority target.
         self._gen_sel = saved_sel
 
         # Non-blocking: drain the task queue one item per evalDeferred tick so
@@ -1275,7 +1203,6 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         done = self._lod_manager.done_count
         total = self._lod_manager.total_count
         try:
-            self._progress_bar.setValue(int(100.0 * done / total) if total else 0)
             self._status_label.set_info(
                 u"正在生成… ({0}/{1})".format(done, total)
             )
@@ -1315,7 +1242,6 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         # Keep _gen_batch so the artist can review/replace and auto-advance
         # through the batch after generation finishes (Release 1 workflow).
         try:
-            self._progress_bar.setValue(100)
             n = self._cache_mgr.node_count()
             if failed:
                 self._status_label.set_warn(
@@ -1390,19 +1316,6 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
 
     def _on_panel_confirmed(self, plugin_id):
         """Double click: replace original mesh with chosen LOD, advance queue."""
-        try:
-            import geopicker
-            _bid = getattr(geopicker, "BUILD_ID", "?")
-        except Exception:
-            _bid = "?"
-        cmds.warning(
-            u"[GeoPicker] 双击确认 pos={0}/{1} plugin={2} build={3}".format(
-                self._queue_position() + 1,
-                self._queue_length(),
-                plugin_id,
-                _bid,
-            )
-        )
         if self._confirm_busy:
             return
         if self._replace_mgr is None:
@@ -1425,7 +1338,8 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             self._block_preview_click = True
             self._suppress_watcher = True
             try:
-                self._purge_preview_slot()
+                if self._preview_mgr is not None:
+                    self._preview_mgr.purge_preview_slot()
                 if self._is_last_queue_item():
                     self._finish_batch_queue()
                     self._status_label.set_ok(u"所有模型已处理完毕")
@@ -1455,13 +1369,11 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
                 return
 
             self._last_replace_node = new_node
-            self._purge_preview_slot()
+            if self._preview_mgr is not None:
+                self._preview_mgr.purge_preview_slot()
 
             self._status_label.set_ok(
                 u"已替换为 {0}".format(new_node.split("|")[-1])
-            )
-            cmds.warning(
-                u"[GeoPicker] 替换完成: {0}".format(new_node.split("|")[-1])
             )
 
             self._replaced_nodes.add(new_node)
@@ -1494,7 +1406,6 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             self._confirm_busy = False
             if self._suppress_watcher and not self._suppress_by_deferred:
                 self._suppress_watcher = False
-                self._restore_user_sel()
             if not self._suppress_by_deferred:
                 self._block_preview_click = False
 
@@ -1569,10 +1480,7 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
     def _deferred_restore_and_release(self):
         """Low-priority deferred callback: release suppress after queue advance."""
         self._suppress_by_deferred = False
-        try:
-            self._restore_user_sel()
-        finally:
-            self._suppress_watcher = False
+        self._suppress_watcher = False
 
     def _advance_queue(self):
         """Move to the next queue item, or signal completion when finished."""

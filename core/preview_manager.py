@@ -110,6 +110,24 @@ class PreviewManager(object):
         self._hidden_vis_was  = None
         self._hidden_lock_was = None
 
+    def purge_preview_slot(self):
+        """Unload/remove preview reference and delete |_GeoPicker_Preview DAG."""
+        self.remove_preview_after_replace()
+        for ref_name in ("GeoPickerPreviewRef", "GeoPickerPreviewRefRN"):
+            if not _cmds().objExists(ref_name):
+                continue
+            try:
+                if _cmds().nodeType(ref_name) != "reference":
+                    continue
+            except Exception:
+                continue
+            PreviewManager._remove_reference_node(ref_name)
+        for node in _cmds().ls("|_GeoPicker_Preview", long=True) or []:
+            try:
+                _cmds().delete(node)
+            except Exception:
+                pass
+
     def remove_preview_after_replace(self):
         """
         After double-click replace: unload + remove reference and delete
@@ -558,11 +576,6 @@ class PreviewManager(object):
         self._ref_node  = None
         self._ref_root  = None
         self._prev_path = None
-
-    def _remove_stale_preview_nodes(self):
-        refs = self._collect_preview_reference_nodes()
-        if len(refs) > 1:
-            self._remove_duplicate_preview_references(keep=refs[0])
 
     @staticmethod
     def _is_preview_transform_name(leaf):
