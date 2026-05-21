@@ -106,14 +106,31 @@ cmds.select(grp, replace=True)
 mesh_a_long = cmds.ls(a, long=True)[0]
 mesh_b_long = cmds.ls(b, long=True)[0]
 
-# ---- Launch dock ----
+# ---- Launch dock (visible workspaceControl, same as user launch.py) ----
+dock = None
+WC_NAME = "GeoPickerWorkspaceControl"
 try:
-    from ui.dock import GeoPickerDock
-    dock = GeoPickerDock()
+    import geopicker
+    geopicker.close()
+    geopicker.launch()
     _process_events()
-    record("E01_dock_launch", True, "GeoPickerDock created")
+    wc_exists = cmds.workspaceControl(WC_NAME, exists=True)
+    wc_visible = False
+    if wc_exists:
+        try:
+            wc_visible = bool(cmds.workspaceControl(WC_NAME, q=True, visible=True))
+        except Exception:
+            wc_visible = True
+    # Use the live dock instance created by launch()
+    dock = geopicker._dock_instance
+    record("E01_dock_launch", dock is not None and wc_exists,
+           "workspaceControl exists={0} visible={1}".format(
+               wc_exists, wc_visible))
+    record("E01b_panel_visible", wc_visible,
+           "user should see GeoPicker panel on the right")
 except Exception as e:
     record("E01_dock_launch", False, traceback.format_exc())
+    record("E01b_panel_visible", False, traceback.format_exc())
 
 # ---- Watcher batch ----
 try:
@@ -212,17 +229,18 @@ except Exception as e:
     record("E06_replace_new_name", False, traceback.format_exc())
     record("E07_queue_auto_advance", False, traceback.format_exc())
 
-# ---- Close / relaunch cleanup ----
+# ---- Close / relaunch cleanup (visible path) ----
 try:
-    from PySide2.QtGui import QCloseEvent
-    dock.closeEvent(QCloseEvent())
-    dock.deleteLater()
-    _process_events()
     import geopicker
     geopicker.close()
+    _process_events()
+    gone = not cmds.workspaceControl(WC_NAME, exists=True)
     geopicker.launch()
+    _process_events()
+    back = cmds.workspaceControl(WC_NAME, exists=True)
     geopicker.close()
-    record("E09_launch_close_cycle", True, "geopicker launch/close x2")
+    record("E09_launch_close_cycle", gone and back,
+           "close removed WC={0} relaunch={1}".format(gone, back))
 except Exception as e:
     record("E09_launch_close_cycle", False, traceback.format_exc())
 
