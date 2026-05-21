@@ -6,6 +6,22 @@
 
 ---
 
+## 0. 最新实机全功能测试（Maya 内可见）
+
+在 Maya 2020 + SoftBridge 下执行（**测试结束后面板保持打开**）：
+
+```bash
+python scripts/run_maya_full_test.py
+```
+
+报告：`temp/maya_full_test_report.json`
+
+覆盖：可见启动、双 mesh 批次、生成、小窗网格、单击预览、上/下一个、双击替换与队列前进、原模型隐藏组、撤销、简化比例滑块重生成。
+
+**说明：** 若本机 Houdini 无有效 `hython` 许可证，Houdini 插件会自动跳过（仅加载 Maya PolyReduce）；激活 Houdini 许可证后重启 Maya 即可出现第二个插件。
+
+---
+
 ## 1. 验收结论（自动化）
 
 在 Maya 已运行 `scripts/mayabridge_server.py`（端口 **50012**）的前提下，本项目已通过：

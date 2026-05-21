@@ -26,6 +26,31 @@ _ensure_path()
 _dock_instance = None
 
 
+def _dock_control_name():
+    from ui.dock import GeoPickerDock
+    return GeoPickerDock.TOOL_NAME + "WorkspaceControl"
+
+
+def _find_dock_widget(control_name):
+    """Recover the dock QWidget from an existing workspaceControl."""
+    try:
+        from shiboken2 import wrapInstance
+        import maya.OpenMayaUI as omui
+        from PySide2.QtWidgets import QWidget
+        ptr = omui.MQtUtil.findControl(control_name)
+        if ptr:
+            w = wrapInstance(int(ptr), QWidget)
+            if w and w.objectName() == "GeoPicker":
+                return w
+            # walk children — mixin may nest the dock widget
+            for child in w.findChildren(QWidget):
+                if child.objectName() == "GeoPicker":
+                    return child
+    except Exception:
+        pass
+    return None
+
+
 def launch():
     """Launch or restore the GeoPicker dock panel."""
     global _dock_instance
@@ -35,13 +60,15 @@ def launch():
     import maya.cmds as cmds
     from ui.dock import GeoPickerDock
 
-    # MayaQWidgetDockableMixin appends "WorkspaceControl" to objectName
-    control_name = GeoPickerDock.TOOL_NAME + "WorkspaceControl"
+    control_name = _dock_control_name()
 
-    # If workspaceControl already exists, just restore/raise it
     if cmds.workspaceControl(control_name, exists=True):
         cmds.workspaceControl(control_name, edit=True, restore=True)
-        return
+        if _dock_instance is None:
+            _dock_instance = _find_dock_widget(control_name)
+        if cmds.workspaceControl(control_name, exists=True):
+            cmds.workspaceControl(control_name, edit=True, widthProperty="free")
+        return _dock_instance
 
     _dock_instance = GeoPickerDock()
     _dock_instance.show(
@@ -57,6 +84,7 @@ def launch():
     # then enforces, preventing the user from narrowing the panel again.
     if cmds.workspaceControl(control_name, exists=True):
         cmds.workspaceControl(control_name, edit=True, widthProperty="free")
+    return _dock_instance
 
 
 def close():
@@ -64,9 +92,11 @@ def close():
     global _dock_instance
 
     import maya.cmds as cmds
-    from ui.dock import GeoPickerDock
+    control_name = _dock_control_name()
 
     # Run dock cleanup (preview refs, scriptJob, cache save) before deleting UI.
+    if _dock_instance is None:
+        _dock_instance = _find_dock_widget(control_name)
     if _dock_instance is not None:
         try:
             from PySide2.QtGui import QCloseEvent
@@ -74,7 +104,6 @@ def close():
         except Exception:
             pass
 
-    control_name = GeoPickerDock.TOOL_NAME + "WorkspaceControl"
     if cmds.workspaceControl(control_name, exists=True):
         cmds.deleteUI(control_name)
 

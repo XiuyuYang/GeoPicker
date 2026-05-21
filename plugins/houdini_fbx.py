@@ -61,14 +61,40 @@ def _houdini_env():
     return env
 
 
+def _probe_hython_license():
+    """Return True if hython can import hou (valid license)."""
+    if not os.path.isfile(HYTHON):
+        return False
+    _NO_WINDOW = 0x08000000
+    try:
+        proc = subprocess.Popen(
+            [HYTHON, "-c", "import hou"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=_houdini_env(),
+            creationflags=_NO_WINDOW,
+        )
+        out, err = proc.communicate()
+    except Exception:
+        return False
+    if proc.returncode != 0:
+        err_text = err.decode("utf-8", errors="replace") if err else ""
+        if "license" in err_text.lower():
+            print("[GeoPicker] Houdini: no valid license (hython)")
+        return False
+    return True
+
+
 def is_available():
-    """Return True only if both hython and the hipnc file are present."""
+    """Return True only if hython, hipnc, and a working license are present."""
     if not os.path.isfile(HYTHON):
         print("[GeoPicker] Houdini hython not found: %s" % HYTHON)
         return False
     hip = _hipnc_path()
     if not os.path.isfile(hip):
         print("[GeoPicker] Houdini hipnc not found: %s" % hip)
+        return False
+    if not _probe_hython_license():
         return False
     return True
 
