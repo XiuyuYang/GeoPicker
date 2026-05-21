@@ -95,11 +95,8 @@ def generate_simplified(source_node, work_dir, options=None):
             triangulate=False,
         )
 
-        # Preview references expect a stable root name at world root in the FBX.
-        try:
-            temp_node = cmds.rename(temp_node, "_GeoPicker_Preview")
-        except Exception:
-            pass
+        from core.export_utils import flatten_preview_export_root
+        temp_node = flatten_preview_export_root(temp_node)
 
         # ---- Export as FBX ----
         cmds.select(temp_node, replace=True)

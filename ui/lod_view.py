@@ -104,6 +104,17 @@ class LodView(QtWidgets.QScrollArea):
     def set_panel_selected(self, plugin_id):
         for pid, panel in self._panels.items():
             panel.set_selected(pid == plugin_id)
+        if plugin_id is None:
+            self._clear_maya_selection()
+
+    @staticmethod
+    def _clear_maya_selection():
+        """No plugin card selected — keep Maya selection empty."""
+        try:
+            import maya.cmds as cmds
+            cmds.select(clear=True)
+        except Exception:
+            pass
 
     def get_panel(self, plugin_id):
         """Return the PluginPanel for the given plugin_id, or None."""

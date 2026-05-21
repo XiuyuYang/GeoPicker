@@ -2,7 +2,9 @@
 """
 GeoPicker - Preview Manager
 ============================
-One persistent preview slot: |_GeoPicker_Preview (file reference).
+One persistent preview slot: exactly one DAG transform |_GeoPicker_Preview
+(file reference GeoPickerPreviewRef). FBX export is flattened so the root
+has mesh shapes directly underneath (no pCube1/group nesting).
 
 - Plugin switch: unloadReference + loadReference on GeoPickerPreviewRef (same DAG name).
 - FBX already contains world offset from export; preview never parents or xforms the node.
@@ -17,7 +19,7 @@ def _cmds():
     import maya.cmds
     return maya.cmds
 
-_PREVIEW_TRANSFORM = "_GeoPicker_Preview"
+from core.export_utils import PREVIEW_ROOT_NAME as _PREVIEW_TRANSFORM
 _PREVIEW_NAMESPACE = ":"
 _PREVIEW_REF_NAME = "GeoPickerPreviewRef"
 
@@ -28,16 +30,14 @@ class PreviewManager(object):
         self._ref_node   = None
         self._ref_root   = None
         self._prev_path  = None
+        self._prev_source = None
         self._hidden_src = None
         self._hidden_vis_was  = None
         self._hidden_lock_was = None
 
     def preview(self, fbx_path, source_node):
-        saved_sel = _cmds().ls(selection=True, long=True) or []
-        try:
-            self._preview_internal(fbx_path, source_node)
-        finally:
-            self._restore_selection(saved_sel)
+        """Load/swap preview FBX and select |_GeoPicker_Preview for wireframe."""
+        self._preview_internal(fbx_path, source_node)
 
     def hide(self):
         """Unload preview and restore source visibility; keep the preview slot."""
@@ -176,7 +176,7 @@ class PreviewManager(object):
 
         if ref_node:
             self._ensure_reference_loaded(ref_node)
-            if self._prev_path != fbx_path:
+            if self._needs_reference_reload(fbx_path, source_node):
                 self._swap_reference(fbx_path, source_node, ref_node)
             else:
                 self._ref_node = ref_node
@@ -184,6 +184,22 @@ class PreviewManager(object):
                 self._finish_preview_setup(source_node)
         else:
             self._create_reference(fbx_path, source_node)
+
+    @staticmethod
+    def _norm_fbx_path(path):
+        if not path:
+            return ""
+        return os.path.normcase(os.path.normpath(path))
+
+    def _needs_reference_reload(self, fbx_path, source_node):
+        """True when the preview ref must load a different mesh or FBX file."""
+        if not self._prev_path and not self._prev_source:
+            return True
+        if self._prev_source != source_node:
+            return True
+        return self._norm_fbx_path(self._prev_path) != self._norm_fbx_path(
+            fbx_path
+        )
 
     def _create_reference(self, fbx_path, source_node):
         """Create the single preview reference (first use only)."""
@@ -234,6 +250,7 @@ class PreviewManager(object):
             return
 
         self._prev_path = fbx_path
+        self._prev_source = source_node
         self._finish_preview_setup(source_node)
 
     def _swap_reference(self, fbx_path, source_node, ref_node):
@@ -268,6 +285,7 @@ class PreviewManager(object):
             return
 
         self._prev_path = fbx_path
+        self._prev_source = source_node
         self._finish_preview_setup(source_node)
 
     def _finish_preview_setup(self, source_node):
@@ -278,6 +296,21 @@ class PreviewManager(object):
         self._apply_cyan_shader(self._ref_root)
         self._clear_preview_override(self._ref_root)
         self._hide_source(source_node)
+        self._select_preview_root()
+
+    def _select_preview_root(self):
+        """Select preview transform so wireframe is visible in the viewport."""
+        root = self._ref_root
+        if not root or not _cmds().objExists(root):
+            root = self._resolve_preview_dag_root()
+            if root:
+                self._ref_root = root
+        if not root or not _cmds().objExists(root):
+            return
+        try:
+            _cmds().select(root, replace=True, noExpand=True)
+        except Exception:
+            pass
 
     def _remove_stale_preview_transforms(self, keep_ref_node=None):
         """Delete orphan _GeoPicker_Preview* transforms outside the active ref."""
@@ -377,6 +410,8 @@ class PreviewManager(object):
             except Exception:
                 pass
         self._ref_root = None
+        self._prev_path = None
+        self._prev_source = None
 
     @staticmethod
     def _ensure_reference_loaded(ref_node):
@@ -576,14 +611,17 @@ class PreviewManager(object):
         self._ref_node  = None
         self._ref_root  = None
         self._prev_path = None
+        self._prev_source = None
 
     @staticmethod
     def _is_preview_transform_name(leaf):
+        """Only the canonical preview root — not pCube1 children under it."""
         if not leaf:
             return False
         if leaf == _PREVIEW_TRANSFORM:
             return True
-        if leaf.startswith(_PREVIEW_TRANSFORM):
+        # Maya duplicate suffix when name collides in scene (not in FBX).
+        if leaf.startswith(_PREVIEW_TRANSFORM) and leaf[len(_PREVIEW_TRANSFORM):].isdigit():
             return True
         return False
 

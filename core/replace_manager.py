@@ -19,7 +19,7 @@ import os
 _ORIGINALS_GROUP = "_GeoPicker_Originals"
 _NEW_SUFFIX      = "_new"
 _IMPORT_NAMESPACE = "_GeoPickerImport"
-_PREVIEW_TRANSFORM = "_GeoPicker_Preview"
+from core.export_utils import PREVIEW_ROOT_NAME as _PREVIEW_TRANSFORM
 _PREVIEW_REF_NAMES = ("GeoPickerPreviewRef", "GeoPickerPreviewRefRN")
 
 

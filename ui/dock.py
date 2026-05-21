@@ -1260,10 +1260,16 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
     # Panel events
     # ------------------------------------------------------------------
 
+    def _flush_pending_queue_nav(self):
+        """Apply deferred queue jump before preview so FBX matches selection."""
+        if self._pending_nav_pos >= 0:
+            self._do_deferred_nav()
+
     def _on_panel_clicked(self, plugin_id):
         """Single click: load FBX preview into Maya main viewport (cyan, non-selectable)."""
         if self._block_preview_click or self._confirm_busy:
             return
+        self._flush_pending_queue_nav()
         if self._preview_mgr is None:
             cmds.warning(u"[GeoPicker] PreviewManager 未初始化")
             return
@@ -1281,10 +1287,8 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
 
         self._status_label.set_info(u"预览: {0}".format(plugin_id))
 
-        # Suppress watcher during reference load to prevent scene-change
-        # side effects from disrupting the batch list.
-        # Critically: we do NOT select the preview reference — the user's
-        # current Maya selection is left completely unchanged.
+        # Suppress watcher during reference load; preview manager selects
+        # |_GeoPicker_Preview when done so wireframe is visible in the viewport.
         self._suppress_watcher = True
         try:
             self._preview_mgr.preview(fbx_path, source_node)
@@ -1432,10 +1436,16 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             return None
         target = self._gen_batch[self._gen_batch_pos]["long_name"]
         entry = None
-        for e in self._lod_manager.batch:
-            if e.get("source_node") == target:
-                entry = e
-                break
+        batch = self._lod_manager.batch
+        if self._gen_batch_pos < len(batch):
+            entry = batch[self._gen_batch_pos]
+            if entry.get("source_node") != target:
+                entry = None
+        if entry is None:
+            for e in batch:
+                if e.get("source_node") == target:
+                    entry = e
+                    break
         if entry is None:
             return self._cache_mgr.resolve_fbx(node, plugin_id)
         task = entry["tasks"].get(plugin_id)

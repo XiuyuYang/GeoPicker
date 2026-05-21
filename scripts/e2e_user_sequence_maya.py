@@ -24,7 +24,7 @@ import maya.cmds as cmds
 SCENE = u"C:/Users/45556/OneDrive/\u6587\u6863/maya/projects/default/scenes/ReduceScene.mb"
 WORK = os.path.join(tempfile.gettempdir(), "GeoPicker_e2e_user")
 POLY = "maya_polyreduce"
-BUILD_EXPECT = "2026-05-21-cleanup"
+BUILD_EXPECT = "2026-05-21-preview-wireframe"
 
 
 def outliner_state():
@@ -107,11 +107,17 @@ else:
     # --- Item 1: preview then double-click replace ---
     dock._gen_batch_pos = 0
     dock._on_panel_clicked(POLY)
+    fbx1 = dock._fbx_for_current(POLY)
+    sel_has_preview = "_GeoPicker_Preview" in (
+        (cmds.ls(selection=True, long=True) or [""])[0]
+    )
     results.append(
         step(
             3,
             "item1_after_preview",
-            lambda s: bool(s["refs"]) and bool(s["preview"]),
+            lambda s: bool(s["refs"])
+            and bool(s["preview"])
+            and sel_has_preview,
         )
     )
     dock._on_panel_confirmed(POLY)

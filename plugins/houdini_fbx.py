@@ -167,13 +167,10 @@ def _obj_to_fbx(obj_path, out_fbx, source_node=None):
         new_nodes      = list(after - before)
         new_transforms = [n for n in new_nodes
                           if cmds.nodeType(n) == "transform"]
-        if len(new_transforms) == 1:
-            try:
-                new_transforms[0] = cmds.rename(
-                    new_transforms[0], "_GeoPicker_Preview"
-                )
-            except Exception:
-                pass
+        from core.export_utils import flatten_preview_export_root
+        if new_transforms:
+            flat = flatten_preview_export_root(new_transforms[0])
+            new_transforms = [flat]
         cmds.select(new_transforms, replace=True)
         cmds.file(out_fbx, force=True, type="FBX export",
                   exportSelected=True, preserveReferences=False)

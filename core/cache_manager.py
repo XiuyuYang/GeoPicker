@@ -48,10 +48,18 @@ class CacheManager(object):
         if path:
             return path
         short = node_long_name.split("|")[-1]
-        base = short[:-4] if short.endswith("_new") else short
+        if short.endswith("_new"):
+            path = self._get_by_short_name(short[:-4], plugin_id)
+            if path:
+                return path
+        return self._get_by_short_name(short, plugin_id)
+
+    def _get_by_short_name(self, short_name, plugin_id):
+        """Match cache entries by exact Outliner short name only."""
+        if not short_name:
+            return None
         for key, plugins in self._cache.items():
-            key_short = key.split("|")[-1]
-            if key_short not in (short, base, base + "_new"):
+            if key.split("|")[-1] != short_name:
                 continue
             path = plugins.get(plugin_id)
             if path and os.path.isfile(path):

@@ -17,7 +17,7 @@ execfile(os.path.join(ROOT, "launch.py"))
 
 1. 打开场景，选中含多个 mesh 的组（如 `group1`）
 2. 点 **生成**
-3. 第 1 个：单击小窗 3D 区预览 → 双击确认替换
+3. 第 1 个：小窗**未高亮**时 Maya 无选择 → 单击 3D 区预览（自动选中 `_GeoPicker_Preview` 看线框）→ 双击确认替换
 4. 点 **下一个**（或只选第 2 个 mesh）
 5. 第 2 个：单击预览 → 双击确认
 6. Outliner：无 `_GeoPicker_Preview` / `GeoPickerPreviewRef`，有 `*_new` 且可见

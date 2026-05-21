@@ -13,7 +13,7 @@ import sys
 import os
 
 TOOL_ROOT = os.path.dirname(os.path.abspath(__file__))
-BUILD_ID = "2026-05-21-cleanup"
+BUILD_ID = "2026-05-21-preview-wireframe"
 
 
 def _ensure_path():
