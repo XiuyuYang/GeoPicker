@@ -75,11 +75,12 @@ def generate_simplified(source_node, work_dir, options=None):
             raise RuntimeError("cmds.duplicate returned nothing for: {0}".format(source_node))
         temp_node = dupes[0]
 
-        # ---- Find mesh shape under duplicate ----
+        from core.export_utils import freeze_root_at_source_world
+        temp_node = freeze_root_at_source_world(temp_node, source_node)
+
         shapes = cmds.listRelatives(temp_node, shapes=True, type="mesh", fullPath=True) or []
         if not shapes:
             raise RuntimeError("Duplicate has no mesh shapes: {0}".format(temp_node))
-        shape = shapes[0]
 
         # ---- Apply polyReduce ----
         cmds.select(temp_node, replace=True)
@@ -93,6 +94,12 @@ def generate_simplified(source_node, work_dir, options=None):
             keepQuadsWeight=1.0,
             triangulate=False,
         )
+
+        # Preview references expect a stable root name at world root in the FBX.
+        try:
+            temp_node = cmds.rename(temp_node, "_GeoPicker_Preview")
+        except Exception:
+            pass
 
         # ---- Export as FBX ----
         cmds.select(temp_node, replace=True)

@@ -37,6 +37,27 @@ class CacheManager(object):
             return path
         return None
 
+    def resolve_fbx(self, node_long_name, plugin_id):
+        """
+        Find a cached FBX for *node_long_name*, also matching renamed *_new*
+        nodes and short-name aliases (Outliner name without full path).
+        """
+        if not node_long_name:
+            return None
+        path = self.get(node_long_name, plugin_id)
+        if path:
+            return path
+        short = node_long_name.split("|")[-1]
+        base = short[:-4] if short.endswith("_new") else short
+        for key, plugins in self._cache.items():
+            key_short = key.split("|")[-1]
+            if key_short not in (short, base, base + "_new"):
+                continue
+            path = plugins.get(plugin_id)
+            if path and os.path.isfile(path):
+                return path
+        return None
+
     def has_node(self, node_long_name):
         """Return True if at least one valid FBX exists for this node."""
         entry = self._cache.get(node_long_name)

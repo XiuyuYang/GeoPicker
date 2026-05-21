@@ -100,6 +100,8 @@ class SelectionWatcher(object):
             # Skip GeoPicker internal nodes at the top-selection level too.
             if "_GeoPickerPreview" in node or "_GeoPicker_" in node:
                 continue
+            if node.split("|")[-1] == "_GeoPicker_Preview":
+                continue
             self._collect_meshes_dag_order(node, seen, mesh_nodes)
 
         if not mesh_nodes:
@@ -137,6 +139,8 @@ class SelectionWatcher(object):
         import maya.cmds as cmds
 
         if "_GeoPickerPreview" in node or "_GeoPicker_" in node:
+            return
+        if node.split("|")[-1] == "_GeoPicker_Preview":
             return
 
         # Is this node a visible mesh transform?

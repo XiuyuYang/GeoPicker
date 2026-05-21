@@ -650,6 +650,9 @@ class PluginPanel(QtWidgets.QFrame):
         self._pulse_timer.setInterval(60)
         self._pulse_timer.timeout.connect(self._on_pulse)
         self._pulse_value = 0
+        # Qt sends an extra MouseButtonRelease after DblClick; ignore it so
+        # dock does not reload preview right after replace.
+        self._skip_click_after_dbl = False
 
     # ------------------------------------------------------------------
 
@@ -855,14 +858,22 @@ class PluginPanel(QtWidgets.QFrame):
     def eventFilter(self, obj, event):
         if obj is self._viewer:
             et = event.type()
-            if et == QtCore.QEvent.MouseButtonRelease:
-                self.clicked.emit(self._plugin_id)
-            elif et == QtCore.QEvent.MouseButtonDblClick:
+            if et == QtCore.QEvent.MouseButtonDblClick:
+                self._skip_click_after_dbl = True
                 self.confirmed.emit(self._plugin_id)
+                return True
+            if et == QtCore.QEvent.MouseButtonRelease:
+                if self._skip_click_after_dbl:
+                    self._skip_click_after_dbl = False
+                    return True
+                self.clicked.emit(self._plugin_id)
         return super(PluginPanel, self).eventFilter(obj, event)
 
     def mouseDoubleClickEvent(self, event):
-        self.confirmed.emit(self._plugin_id)
+        # Footer / title bar double-click (viewer uses eventFilter above).
+        if event.button() == QtCore.Qt.LeftButton:
+            self._skip_click_after_dbl = True
+            self.confirmed.emit(self._plugin_id)
         super(PluginPanel, self).mouseDoubleClickEvent(event)
 
     # ------------------------------------------------------------------

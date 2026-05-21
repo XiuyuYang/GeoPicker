@@ -9,7 +9,25 @@ import sys
 import os
 import maya.cmds as cmds
 
-_ROOT = os.path.dirname(os.path.abspath(__file__))
+
+def _resolve_tool_root():
+    """Works with execfile() in Script Editor (no __file__) and normal import."""
+    try:
+        root = os.path.dirname(os.path.abspath(__file__))
+        if os.path.isfile(os.path.join(root, "geopicker.py")):
+            return root
+    except NameError:
+        pass
+    for p in sys.path:
+        if not p:
+            continue
+        p = os.path.abspath(p)
+        if os.path.isfile(os.path.join(p, "geopicker.py")):
+            return p
+    return r"d:\Work\GeoPicker"
+
+
+_ROOT = _resolve_tool_root()
 if isinstance(_ROOT, bytes):
     _ROOT = _ROOT.decode(sys.getfilesystemencoding() or "mbcs")
 
@@ -31,12 +49,27 @@ try:
 except Exception:
     pass
 
-# ---- 2. Remove old workspaceControls ----
+# ---- 2. Close GeoPicker UI (workspaceControl + floating Qt windows) ----
 for _name in ["GeoPicker", "GeoPickerWorkspaceControl",
               "GeoPickerWorkspaceControlWorkspaceControl"]:
     if cmds.workspaceControl(_name, exists=True):
-        cmds.deleteUI(_name)
-        print("[GeoPicker] Removed: " + _name)
+        try:
+            cmds.deleteUI(_name)
+            print("[GeoPicker] Deleted workspaceControl: " + _name)
+        except Exception:
+            pass
+try:
+    import __main__
+    __main__.geopicker_dock = None
+except Exception:
+    pass
+try:
+    import geopicker as _gp
+    _gp._dock_instance = None
+    _gp.close()
+    print("[GeoPicker] Closed previous panel instance")
+except Exception:
+    pass
 
 # ---- 3. Delete .pyc so Maya loads fresh source ----
 for _dirpath, _dirnames, _filenames in os.walk(_ROOT):
@@ -54,5 +87,14 @@ for _mod in list(sys.modules.keys()):
         del sys.modules[_mod]
 
 # ---- 5. Launch ----
-import geopicker
-geopicker.launch()
+import traceback
+try:
+    import geopicker
+    geopicker._dock_instance = None
+    geopicker.launch(force_new=True)
+    _bid = getattr(geopicker, "BUILD_ID", "unknown")
+    print("[GeoPicker] Launch OK build=" + str(_bid))
+    print("[GeoPicker] Panel recreated (force_new) — check right-side dock")
+except Exception:
+    traceback.print_exc()
+    raise

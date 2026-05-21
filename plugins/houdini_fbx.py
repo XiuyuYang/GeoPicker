@@ -115,10 +115,11 @@ def _maya_to_obj(source_node, out_obj):
         # Ensure the OBJ export plugin is loaded
         if not cmds.pluginInfo("objExport", query=True, loaded=True):
             cmds.loadPlugin("objExport")
-        dupes = cmds.duplicate(source_node, returnRootsOnly=True)
-        if not dupes:
+        from core.export_utils import freeze_source_for_external_tool
+        temp = freeze_source_for_external_tool(source_node)
+        if not temp:
             return False
-        cmds.select(dupes, replace=True)
+        cmds.select(temp, replace=True)
         cmds.file(
             out_obj,
             force=True,
@@ -127,7 +128,8 @@ def _maya_to_obj(source_node, out_obj):
             preserveReferences=False,
             options="groups=1;ptgroups=1;materials=0;smoothing=1;normals=1",
         )
-        cmds.delete(dupes)
+        if cmds.objExists(temp):
+            cmds.delete(temp)
         return os.path.isfile(out_obj)
     except Exception as e:
         cmds.warning("[GeoPicker] Houdini: OBJ export failed: %s" % e)
@@ -143,7 +145,7 @@ def _maya_to_obj(source_node, out_obj):
             pass
 
 
-def _obj_to_fbx(obj_path, out_fbx):
+def _obj_to_fbx(obj_path, out_fbx, source_node=None):
     """Import OBJ into Maya, export selected geometry as FBX, then clean up.
 
     The user's Maya selection is preserved across this call.
@@ -165,6 +167,13 @@ def _obj_to_fbx(obj_path, out_fbx):
         new_nodes      = list(after - before)
         new_transforms = [n for n in new_nodes
                           if cmds.nodeType(n) == "transform"]
+        if len(new_transforms) == 1:
+            try:
+                new_transforms[0] = cmds.rename(
+                    new_transforms[0], "_GeoPicker_Preview"
+                )
+            except Exception:
+                pass
         cmds.select(new_transforms, replace=True)
         cmds.file(out_fbx, force=True, type="FBX export",
                   exportSelected=True, preserveReferences=False)
@@ -329,7 +338,7 @@ def generate_simplified(source_node, work_dir, options=None):
         return None
 
     # ---- 3. Convert reduced OBJ back to FBX via Maya ----
-    if not _obj_to_fbx(obj_out, out_fbx):
+    if not _obj_to_fbx(obj_out, out_fbx, source_node=source_node):
         cmds.warning("[GeoPicker] Houdini: OBJ->FBX conversion failed")
         return None
 

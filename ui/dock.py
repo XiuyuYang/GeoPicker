@@ -169,6 +169,144 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
 
     TOOL_NAME = "GeoPicker"
 
+    def workspace_control_name(self):
+        return self.TOOL_NAME + "WorkspaceControl"
+
+    def show(self, dockable=True, area="right", floating=False,
+             allowedArea=None, retain=True):
+        """
+        Dock via MayaQWidgetDockableMixin, then pin beside Channel Box.
+        tabToControl runs only while the control is still floating (once).
+        """
+        if allowedArea is None:
+            allowedArea = "right"
+        control_name = self.workspace_control_name()
+
+        if cmds.workspaceControl(control_name, exists=True):
+            if self._workspace_has_panel(control_name):
+                self._ensure_docked_to_channel_box(control_name)
+                return
+            try:
+                cmds.deleteUI(control_name)
+            except Exception:
+                pass
+
+        super(GeoPickerDock, self).show(
+            dockable=True,
+            area=area,
+            floating=False,
+            allowedArea=allowedArea,
+            retain=retain,
+        )
+
+        if cmds.workspaceControl(control_name, exists=True):
+            try:
+                cmds.workspaceControl(
+                    control_name,
+                    edit=True,
+                    label="GeoPicker",
+                )
+            except Exception:
+                pass
+            self._process_ui_events()
+            self._ensure_docked_to_channel_box(control_name)
+            self._process_ui_events()
+            if self._is_floating(control_name):
+                self._ensure_docked_to_channel_box(control_name)
+
+    @staticmethod
+    def _process_ui_events():
+        try:
+            from PySide2 import QtWidgets
+            app = QtWidgets.QApplication.instance()
+            if app:
+                app.processEvents()
+        except Exception:
+            pass
+
+    @staticmethod
+    def _is_floating(control_name):
+        try:
+            return bool(cmds.workspaceControl(control_name, q=True, floating=True))
+        except Exception:
+            return True
+
+    @staticmethod
+    def _ensure_docked_to_channel_box(control_name):
+        """
+        Pin panel to the right column (Attribute Editor / Channel Box stack).
+        Only runs placement while floating==True (avoids panel spam).
+        """
+        if not cmds.workspaceControl(control_name, exists=True):
+            return
+
+        if not GeoPickerDock._is_floating(control_name):
+            try:
+                cmds.workspaceControl(
+                    control_name,
+                    edit=True,
+                    visible=True,
+                    restore=True,
+                )
+            except Exception:
+                pass
+            return
+
+        try:
+            cmds.workspaceControl(
+                control_name,
+                edit=True,
+                floating=False,
+                visible=True,
+                restore=True,
+            )
+        except Exception:
+            pass
+
+        # Same vertical stack as Channel Box in Maya 2020 (AE tab works reliably).
+        for target in ("AttributeEditor", "ChannelBox"):
+            if not cmds.workspaceControl(target, exists=True):
+                continue
+            try:
+                cmds.workspaceControl(
+                    control_name,
+                    edit=True,
+                    tabToControl=[target, -1],
+                )
+                if not GeoPickerDock._is_floating(control_name):
+                    return
+            except Exception:
+                pass
+
+        try:
+            cmds.workspaceControl(
+                control_name,
+                edit=True,
+                dockToMainWindow=["right", 1],
+            )
+        except Exception:
+            pass
+
+    def _workspace_has_panel(self, control_name):
+        try:
+            import maya.OpenMayaUI as omui
+            from shiboken2 import wrapInstance
+            from PySide2.QtWidgets import QWidget
+            ptr = omui.MQtUtil.findControl(control_name)
+            if not ptr:
+                return False
+            host = wrapInstance(int(ptr), QWidget)
+            if not host:
+                return False
+            if host is self:
+                return True
+            for child in host.findChildren(QWidget):
+                if child is self:
+                    return True
+        except Exception:
+            pass
+        return False
+
     def __init__(self, parent=None):
         super(GeoPickerDock, self).__init__(parent=parent)
         self.setObjectName(self.TOOL_NAME)
@@ -223,6 +361,9 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
 
         # Deferred auto-navigation target (-1 = none pending)
         self._pending_nav_pos = -1
+        self._last_replace_node = None
+        self._confirm_busy = False
+        self._block_preview_click = False
 
         # Global simplification percentage (applied to all plugins)
         self._percentage     = 10.0
@@ -473,7 +614,12 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         footer = QtWidgets.QHBoxLayout()
         footer.setContentsMargins(2, 2, 2, 0)
         footer.setSpacing(4)
-        ftr_left = QtWidgets.QLabel(u"GeoPicker v1.0-RC")
+        try:
+            import geopicker as _gp_mod
+            _build = getattr(_gp_mod, "BUILD_ID", "dev")
+        except Exception:
+            _build = "dev"
+        ftr_left = QtWidgets.QLabel(u"GeoPicker " + _build)
         ftr_left.setStyleSheet("color: {0}; font-size: 10px;".format(_FG_FAINT))
         footer.addWidget(ftr_left)
         footer.addStretch()
@@ -913,18 +1059,101 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         return
 
     def _clear_preview_and_selection(self):
-        """Clear the Maya preview reference and deselect all panels."""
+        """Hide preview for queue navigation; restore source visibility."""
         _prev = self._suppress_watcher
         self._suppress_watcher = True
         try:
             if self._preview_mgr is not None:
                 try:
-                    self._preview_mgr.clear()
+                    self._preview_mgr.hide()
                 except Exception:
                     pass
             self._lod_view.set_panel_selected(None)
         finally:
             self._suppress_watcher = _prev  # restore, not unconditionally False
+
+    def _collect_replaced_nodes_for_batch(self):
+        """Gather all *_new nodes belonging to the active processing queue."""
+        nodes = []
+        seen = set()
+
+        def _add(n):
+            if not n or n in seen:
+                return
+            if not cmds.objExists(n):
+                return
+            seen.add(n)
+            nodes.append(n)
+
+        if self._last_replace_node:
+            _add(self._last_replace_node)
+
+        for entry in self._gen_batch or []:
+            ln = entry.get("long_name") or ""
+            short = entry.get("short_name") or ""
+            if ln.endswith("_new"):
+                _add(ln)
+                continue
+            if short:
+                base = short.split(":")[-1]
+                if not base.endswith("_new"):
+                    base = base + "_new"
+                parent = "|".join(ln.split("|")[:-1]) if "|" in ln else ""
+                if parent:
+                    _add(parent + "|" + base)
+                for hit in cmds.ls("*{0}".format(base), long=True) or []:
+                    if hit.split("|")[-1] == base:
+                        _add(hit)
+
+        return nodes
+
+    def _purge_preview_slot(self):
+        """Force-remove preview reference + DAG node."""
+        if self._preview_mgr is not None:
+            try:
+                self._preview_mgr.remove_preview_after_replace()
+            except Exception:
+                pass
+        for ref_name in ("GeoPickerPreviewRef", "GeoPickerPreviewRefRN"):
+            if cmds.objExists(ref_name) and cmds.nodeType(ref_name) == "reference":
+                try:
+                    cmds.file(unloadReference=ref_name)
+                except Exception:
+                    pass
+                try:
+                    cmds.file(ref_name, removeReference=True)
+                except Exception:
+                    pass
+        for node in cmds.ls("|_GeoPicker_Preview", long=True) or []:
+            try:
+                cmds.delete(node)
+            except Exception:
+                pass
+
+    def _finish_batch_queue(self):
+        """
+        Last queue item replaced: delete preview entirely and show *_new mesh.
+        """
+        _prev = self._suppress_watcher
+        self._suppress_watcher = True
+        try:
+            self._purge_preview_slot()
+            self._lod_view.set_panel_selected(None)
+            nodes = self._collect_replaced_nodes_for_batch()
+            for n in nodes:
+                try:
+                    from core.replace_manager import ReplaceManager
+                    ReplaceManager._ensure_node_visible(n)
+                except Exception:
+                    pass
+            if nodes:
+                try:
+                    cmds.select(nodes[-1], replace=True, noExpand=True)
+                except Exception:
+                    pass
+            self._last_replace_node = None
+        finally:
+            self._suppress_watcher = _prev
 
     def _show_current_results(self):
         """Refresh plugin panels to show results for the current queue item.
@@ -1107,6 +1336,8 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
 
     def _on_panel_clicked(self, plugin_id):
         """Single click: load FBX preview into Maya main viewport (cyan, non-selectable)."""
+        if self._block_preview_click or self._confirm_busy:
+            return
         if self._preview_mgr is None:
             cmds.warning(u"[GeoPicker] PreviewManager 未初始化")
             return
@@ -1132,13 +1363,48 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         try:
             self._preview_mgr.preview(fbx_path, source_node)
         except Exception as e:
+            import traceback
             cmds.warning(u"[GeoPicker] 预览错误: {0}".format(e))
+            cmds.warning(traceback.format_exc())
             self._status_label.set_warn(u"预览失败: {0}".format(e))
         finally:
             self._suppress_watcher = False
 
+    def _queue_length(self):
+        if self._gen_batch:
+            return len(self._gen_batch)
+        if self._batch_list:
+            return len(self._batch_list)
+        return 0
+
+    def _queue_position(self):
+        if self._gen_batch:
+            return self._gen_batch_pos
+        return self._current_idx
+
+    def _is_last_queue_item(self):
+        n = self._queue_length()
+        if n <= 0:
+            return True
+        return self._queue_position() >= n - 1
+
     def _on_panel_confirmed(self, plugin_id):
         """Double click: replace original mesh with chosen LOD, advance queue."""
+        try:
+            import geopicker
+            _bid = getattr(geopicker, "BUILD_ID", "?")
+        except Exception:
+            _bid = "?"
+        cmds.warning(
+            u"[GeoPicker] 双击确认 pos={0}/{1} plugin={2} build={3}".format(
+                self._queue_position() + 1,
+                self._queue_length(),
+                plugin_id,
+                _bid,
+            )
+        )
+        if self._confirm_busy:
+            return
         if self._replace_mgr is None:
             cmds.warning(u"[GeoPicker] ReplaceManager 未初始化")
             return
@@ -1153,16 +1419,30 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             self._status_label.set_warn(u"找不到原始节点")
             return
 
-        self._suppress_watcher = True
-        try:
-            # Clear preview reference first
-            if self._preview_mgr is not None:
-                try:
-                    self._preview_mgr.clear()
-                except Exception:
-                    pass
+        short = source_node.split("|")[-1]
+        if short.endswith("_new"):
+            self._last_replace_node = source_node
+            self._block_preview_click = True
+            self._suppress_watcher = True
+            try:
+                self._purge_preview_slot()
+                if self._is_last_queue_item():
+                    self._finish_batch_queue()
+                    self._status_label.set_ok(u"所有模型已处理完毕")
+                else:
+                    self._advance_queue()
+            finally:
+                self._block_preview_click = False
+                if not self._suppress_by_deferred:
+                    self._suppress_watcher = False
+            return
 
-            self._status_label.set_info(u"替换中: {0}…".format(source_node.split("|")[-1]))
+        self._confirm_busy = True
+        self._block_preview_click = True
+        self._suppress_watcher = True
+        is_last = self._is_last_queue_item()
+        try:
+            self._status_label.set_info(u"替换中: {0}…".format(short))
             try:
                 new_node = self._replace_mgr.replace(fbx_path, source_node)
             except Exception as e:
@@ -1174,43 +1454,49 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
                 self._status_label.set_warn(u"替换失败，请检查 Script Editor")
                 return
 
+            self._last_replace_node = new_node
+            self._purge_preview_slot()
+
             self._status_label.set_ok(
                 u"已替换为 {0}".format(new_node.split("|")[-1])
             )
+            cmds.warning(
+                u"[GeoPicker] 替换完成: {0}".format(new_node.split("|")[-1])
+            )
 
-            # Track the replacement node so the selection watcher ignores it
-            # if it is accidentally selected (e.g. during FBX import side effects).
             self._replaced_nodes.add(new_node)
 
-            # Update batch references to point to the new node name.
-            # This prevents the selection-watcher from treating the renamed node
-            # as a "new" mesh and resetting _current_idx back to 0 when
-            # _restore_user_sel() re-selects the parent group.
-            # Update the processing queue entry so subsequent regen and
-            # FBX lookups target the correct (renamed) node.
             if self._gen_batch and self._gen_batch_pos < len(self._gen_batch):
                 self._gen_batch[self._gen_batch_pos]["long_name"]  = new_node
                 self._gen_batch[self._gen_batch_pos]["short_name"] = new_node.split("|")[-1]
             if self._lod_manager:
-                # Match by old source_node name so lod_manager.batch stays in
-                # sync regardless of its current ordering.
                 for entry in self._lod_manager.batch:
                     if entry.get("source_node") == source_node:
                         entry["source_node"] = new_node
                         break
 
-            # Advance to next item.
-            # _advance_queue releases _suppress_watcher and restores selection
-            # in its own finally block.
-            self._advance_queue()
+            if is_last:
+                def _deferred_last_finish():
+                    try:
+                        self._finish_batch_queue()
+                        self._status_label.set_ok(u"所有模型已处理完毕")
+                    finally:
+                        self._block_preview_click = False
+                        self._deferred_restore_and_release()
+
+                self._suppress_by_deferred = True
+                cmds.evalDeferred(_deferred_last_finish, lowestPriority=True)
+            else:
+                self._advance_queue()
+                self._block_preview_click = False
 
         finally:
-            # Release suppress only when _advance_queue did NOT schedule a
-            # deferred restore.  If _suppress_by_deferred is True, the deferred
-            # callback will release suppress after FBX import callbacks settle.
+            self._confirm_busy = False
             if self._suppress_watcher and not self._suppress_by_deferred:
                 self._suppress_watcher = False
                 self._restore_user_sel()
+            if not self._suppress_by_deferred:
+                self._block_preview_click = False
 
     # ------------------------------------------------------------------
     # Helpers
@@ -1226,11 +1512,11 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         _batch_list in a different order after each replacement.
         When no active generation queue, falls back to the disk cache.
         """
+        node = self._source_node_for_current()
+        if node is None:
+            return None
         if self._lod_manager is None or not self._gen_batch:
-            node = self._source_node_for_current()
-            if node is None:
-                return None
-            return self._cache_mgr.get(node, plugin_id)
+            return self._cache_mgr.resolve_fbx(node, plugin_id)
         if self._gen_batch_pos >= len(self._gen_batch):
             return None
         target = self._gen_batch[self._gen_batch_pos]["long_name"]
@@ -1240,11 +1526,13 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
                 entry = e
                 break
         if entry is None:
-            return None
+            return self._cache_mgr.resolve_fbx(node, plugin_id)
         task = entry["tasks"].get(plugin_id)
         if task is None or task.status != "done":
-            return None
-        return task.fbx_path
+            return self._cache_mgr.resolve_fbx(node, plugin_id)
+        if task.fbx_path and os.path.isfile(task.fbx_path):
+            return task.fbx_path
+        return self._cache_mgr.resolve_fbx(node, plugin_id)
 
     def _source_node_for_current(self):
         """Return the long_name of the current queue item's source node."""
@@ -1279,14 +1567,7 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             self._suppress_watcher = False
 
     def _deferred_restore_and_release(self):
-        """Low-priority deferred callback: restore user selection then release suppress.
-
-        Scheduled via cmds.evalDeferred(lowestPriority=True) so it runs AFTER all
-        FBX-import deferred callbacks that Maya queues as side effects of
-        cmds.file(i=True).  Those callbacks may change the Maya selection; by
-        running last we ensure the watcher sees the correct selection (TestGroup)
-        rather than an import side-effect node (e.g. the newly created _new mesh).
-        """
+        """Low-priority deferred callback: release suppress after queue advance."""
         self._suppress_by_deferred = False
         try:
             self._restore_user_sel()
@@ -1294,35 +1575,56 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             self._suppress_watcher = False
 
     def _advance_queue(self):
-        """Move to the next queue item, or signal completion when finished.
-
-        Uses _gen_batch / _gen_batch_pos as the authoritative queue so the
-        advance is immune to _batch_list being reordered by the watcher.
-        """
-        next_pos = self._gen_batch_pos + 1
-        if next_pos < len(self._gen_batch):
-            self._suppress_watcher = True
-            try:
-                self._lod_view.set_panel_selected(None)
-                self._gen_batch_pos = next_pos
-                self._refresh_header()
-                self._show_current_results()
-            finally:
-                # Schedule deferred restore so it fires AFTER Maya's FBX-import
-                # deferred callbacks (which often re-select the imported node).
-                self._suppress_by_deferred = True
-                cmds.evalDeferred(self._deferred_restore_and_release,
-                                  lowestPriority=True)
-            self._status_label.set_info(
-                u"请选择 {0} 的简化版本".format(
-                    self._gen_batch[next_pos]["short_name"]
+        """Move to the next queue item, or signal completion when finished."""
+        if self._gen_batch:
+            next_pos = self._gen_batch_pos + 1
+            if next_pos < len(self._gen_batch):
+                self._suppress_watcher = True
+                try:
+                    self._lod_view.set_panel_selected(None)
+                    self._gen_batch_pos = next_pos
+                    self._refresh_header()
+                    self._show_current_results()
+                finally:
+                    self._suppress_by_deferred = True
+                    cmds.evalDeferred(
+                        self._deferred_restore_and_release,
+                        lowestPriority=True,
+                    )
+                self._status_label.set_info(
+                    u"请选择 {0} 的简化版本".format(
+                        self._gen_batch[next_pos]["short_name"]
+                    )
                 )
-            )
-        else:
-            # All items processed.
+                return
+        elif self._batch_list:
+            next_idx = self._current_idx + 1
+            if next_idx < len(self._batch_list):
+                self._suppress_watcher = True
+                try:
+                    self._lod_view.set_panel_selected(None)
+                    self._current_idx = next_idx
+                    self._refresh_header()
+                    self._show_from_cache()
+                finally:
+                    self._suppress_by_deferred = True
+                    cmds.evalDeferred(
+                        self._deferred_restore_and_release,
+                        lowestPriority=True,
+                    )
+                self._status_label.set_info(
+                    u"请选择 {0} 的简化版本".format(
+                        self._batch_list[next_idx]["short_name"]
+                    )
+                )
+                return
+
+        if not self._confirm_busy:
+            self._finish_batch_queue()
             self._suppress_by_deferred = True
-            cmds.evalDeferred(self._deferred_restore_and_release,
-                              lowestPriority=True)
+            cmds.evalDeferred(
+                self._deferred_restore_and_release, lowestPriority=True
+            )
             self._status_label.set_ok(u"所有模型已处理完毕")
 
     def _show_from_cache(self):

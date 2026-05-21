@@ -2,273 +2,637 @@
 """
 GeoPicker - Preview Manager
 ============================
-Imports a plugin-generated FBX into the Maya scene as a reference,
-applies a cyan colour override, makes the preview non-selectable, and
-cleans up the previous preview automatically.
+One persistent preview slot: |_GeoPicker_Preview (file reference).
 
-Usage (called from dock._on_panel_clicked):
-    mgr = PreviewManager()
-    mgr.preview(fbx_path, source_node)   # source_node = long name of original
-    mgr.clear()                           # remove current preview
+- Plugin switch: unloadReference + loadReference on GeoPickerPreviewRef (same DAG name).
+- FBX already contains world offset from export; preview never parents or xforms the node.
+- Navigate away / queue end: hide (unload), do not delete the slot.
+- Dock close: full cleanup only.
 """
 
-import maya.cmds as cmds
 import os
 
 
-_PREVIEW_NAMESPACE = "_GeoPickerPreview"
-_PREVIEW_GROUP     = "_GeoPicker_Preview"
+def _cmds():
+    import maya.cmds
+    return maya.cmds
+
+_PREVIEW_TRANSFORM = "_GeoPicker_Preview"
+_PREVIEW_NAMESPACE = ":"
+_PREVIEW_REF_NAME = "GeoPickerPreviewRef"
 
 
 class PreviewManager(object):
 
     def __init__(self):
-        self._ref_node    = None   # Maya reference node name (e.g. _GeoPickerPreviewRN)
-        self._ref_root    = None   # root transform brought in by the reference
-        self._prev_path   = None   # fbx path currently loaded
-        self._ns          = None   # namespace used for the reference
-        # Original mesh that has been hidden by the active preview, with a
-        # snapshot of its visibility-related attributes so we can restore
-        # them on clear() — even when the .visibility plug was locked or
-        # connected to an animation curve.
-        self._hidden_src      = None
-        self._hidden_vis_was  = None  # original .visibility value
-        self._hidden_lock_was = None  # whether .visibility was locked
-
-    # ------------------------------------------------------------------
-    # Public API
-    # ------------------------------------------------------------------
+        self._ref_node   = None
+        self._ref_root   = None
+        self._prev_path  = None
+        self._hidden_src = None
+        self._hidden_vis_was  = None
+        self._hidden_lock_was = None
 
     def preview(self, fbx_path, source_node):
-        """
-        Load fbx_path as a Maya file reference, position it on top of
-        source_node, apply a cyan material override, make it non-selectable.
-
-        Args:
-            fbx_path    (str): Absolute path to the FBX file.
-            source_node (str): Long name of the original Maya transform.
-
-        The user's Maya selection is preserved across this call — neither
-        cmds.file(reference=True) nor cmds.file(removeReference=True) are
-        allowed to leak through.
-        """
-        # Snapshot user selection up-front so reference load / removal cannot
-        # leak selection changes to the user.
-        saved_sel = cmds.ls(selection=True, long=True) or []
+        saved_sel = _cmds().ls(selection=True, long=True) or []
         try:
             self._preview_internal(fbx_path, source_node)
         finally:
             self._restore_selection(saved_sel)
 
-    def _preview_internal(self, fbx_path, source_node):
-        # If same file already previewing → just make sure it's visible
-        if self._prev_path == fbx_path and self._ref_root and cmds.objExists(self._ref_root):
-            return
-
-        self._clear_internal()
-
-        if not os.path.isfile(fbx_path):
-            cmds.warning("[GeoPicker] Preview: FBX not found: {0}".format(fbx_path))
-            return
-
-        # ---- Create namespace (must not exist) ----
-        ns = self._unique_namespace(_PREVIEW_NAMESPACE)
-
-        # ---- Load as Maya file reference ----
-        ref_nodes = cmds.file(
-            fbx_path,
-            reference=True,
-            namespace=ns,
-            returnNewNodes=True,
-        )
-
-        # Retrieve the reference node created for THIS load. Walk from any
-        # referenced mesh up to its reference node — this is the only
-        # bullet-proof way to get the right one when the same FBX has been
-        # loaded multiple times under different namespaces.
-        # Find root transform(s) brought in by the reference
-        transforms = [n for n in (ref_nodes or [])
-                      if cmds.nodeType(n) == "transform"
-                      and not cmds.listRelatives(n, parent=True)]
-        if not transforms:
-            # Fallback: any transform under the ns
-            transforms = [n for n in (ref_nodes or []) if cmds.nodeType(n) == "transform"]
-
-        ref_node = None
-        for n in (ref_nodes or []):
-            if cmds.nodeType(n) == "reference":
-                ref_node = n
-                break
-        if ref_node is None and transforms:
-            try:
-                ref_node = cmds.referenceQuery(transforms[0],
-                                               referenceNode=True)
-            except Exception:
-                pass
-
-        if not transforms:
-            cmds.warning("[GeoPicker] Preview: No root transform found in FBX.")
-            if ref_node:
-                cmds.file(fbx_path, removeReference=True)
-            return
-
-        ref_root = transforms[0]
-
-        # ---- Match position / rotation / scale to source node ----
-        if source_node and cmds.objExists(source_node):
-            try:
-                t = cmds.xform(source_node, query=True, worldSpace=True, translation=True)
-                r = cmds.xform(source_node, query=True, worldSpace=True, rotation=True)
-                s = cmds.xform(source_node, query=True, worldSpace=True, scale=True)
-                cmds.xform(ref_root, worldSpace=True, translation=t)
-                cmds.xform(ref_root, worldSpace=True, rotation=r)
-                cmds.xform(ref_root, worldSpace=True, scale=s)
-            except Exception as e:
-                cmds.warning("[GeoPicker] Preview: xform copy failed: {0}".format(e))
-
-        # ---- Apply cyan shader override ----
-        self._apply_cyan_shader(ref_root)
-
-        # ---- Make non-selectable ----
-        self._set_selectable(ref_root, False)
-
-        # ---- Hide the high-poly source so only the preview is visible ----
-        # The artist asked for the source to disappear while previewing so
-        # the comparison is between the FBX low-poly and the empty space
-        # left by the original.  The visibility flag is restored verbatim
-        # in clear().
-        self._hide_source(source_node)
-
-        # ---- Parent into a dedicated group for easy cleanup ----
-        preview_grp = self._ensure_preview_group()
+    def hide(self):
+        """Unload preview and restore source visibility; keep the preview slot."""
+        saved_sel = _cmds().ls(selection=True, long=True) or []
         try:
-            cmds.parent(ref_root, preview_grp)
-            ref_root = cmds.ls("{0}|{1}".format(preview_grp, ref_root.split("|")[-1]),
-                               long=True)
-            if ref_root:
-                ref_root = ref_root[0]
-        except Exception:
-            pass  # If already in group or parent fails, continue
-
-        self._ref_node  = ref_node
-        self._ref_root  = ref_root
-        self._prev_path = fbx_path
-        self._ns        = ns
-
-    def clear(self):
-        """Remove the preview reference created by this PreviewManager.
-
-        User selection is preserved — see preview()'s docstring.
-        """
-        saved_sel = cmds.ls(selection=True, long=True) or []
-        try:
-            self._clear_internal()
+            self._hide_internal()
         finally:
             self._restore_selection(saved_sel)
 
-    def _clear_internal(self):
-        # Always restore the source visibility, even if no reference was
-        # actually loaded — protects against partially-failed previews.
-        self._restore_source_visibility()
+    def clear(self):
+        """Full remove — dock close / emergency only."""
+        saved_sel = _cmds().ls(selection=True, long=True) or []
+        try:
+            self._hide_internal()
+            self._remove_all_preview_references()
+            self._reset_state()
+        finally:
+            self._restore_selection(saved_sel)
 
-        if self._prev_path is None and self._ref_root is None and self._ns is None:
-            return
+    def cleanup_scene(self):
+        """Launch / reset: drop duplicate refs only, keep one slot if possible."""
+        refs = self._collect_preview_reference_nodes()
+        if len(refs) > 1:
+            keep = refs[0]
+            self._remove_duplicate_preview_references(keep=keep)
+        self._unwrap_legacy_preview_namespace()
+
+    def take_preview_mesh_for_replace(self, fbx_path):
+        """
+        Duplicate the live preview mesh for permanent replace.
+        Unloads the file reference so the preview slot can load the next FBX.
+        Returns long name of duplicated root, or None.
+        """
+        ref_node = self._resolve_ref_node()
+        if not ref_node:
+            return None
+        if not PreviewManager._reference_points_to(ref_node, fbx_path):
+            return None
+
+        self._ensure_reference_loaded(ref_node)
+        ref_root = self._resolve_preview_dag_root()
+        if not ref_root or not _cmds().objExists(ref_root):
+            return None
 
         try:
-            # --- Step 1: Remove the specific reference by stored node name ---
-            if self._ref_node and cmds.objExists(self._ref_node):
-                try:
-                    # Maya API: removeReference=True on a reference node name
-                    cmds.file(self._ref_node, removeReference=True)
-                except Exception:
-                    pass
-
-            # --- Step 2: Also try by namespace (in case ref_node was stale) ---
-            if self._ns:
-                candidates = [
-                    n for n in cmds.ls(type="reference")
-                    if n == self._ns or n.startswith(self._ns)
-                ]
-                for cn in candidates:
-                    try:
-                        cmds.file(cn, removeReference=True)
-                    except Exception:
-                        pass
-
-            # --- Step 3: Last resort — query from root transform ---
-            if self._ref_root and cmds.objExists(self._ref_root):
-                try:
-                    fp = cmds.referenceQuery(self._ref_root, filename=True)
-                    if fp and os.path.isfile(fp):
-                        cmds.file(fp, removeReference=True)
-                except Exception:
-                    pass
-
-            # --- Step 4: Brute-force — delete root + any children ---
-            if self._ref_root and cmds.objExists(self._ref_root):
-                try:
-                    cmds.delete(self._ref_root)
-                except Exception:
-                    pass
-
+            dup = _cmds().duplicate(
+                ref_root, returnRootsOnly=True, renameChildren=True
+            )
         except Exception as e:
-            cmds.warning("[GeoPicker] Preview clear error: {0}".format(e))
+            _cmds().warning(
+                "[GeoPicker] Replace: duplicate preview failed: {0}".format(e)
+            )
+            return None
+        if not dup:
+            return None
 
-        # Remove the preview group if empty
-        self._cleanup_preview_group()
-        # Purge any dangling preview group content
-        if cmds.objExists(_PREVIEW_GROUP):
-            children = cmds.listRelatives(
-                _PREVIEW_GROUP, children=True, fullPath=True) or []
-            for c in children:
+        new_root = dup[0]
+        leaf = new_root.split("|")[-1].split(":")[-1]
+        if PreviewManager._is_preview_transform_name(leaf):
+            try:
+                new_root = _cmds().rename(new_root, "GeoPickerReplaceMesh")
+            except Exception:
+                pass
+        self.remove_preview_after_replace()
+        return new_root
+
+    def discard_hidden_source_tracking(self):
+        """Clear preview hide state without changing scene visibility."""
+        self._hidden_src      = None
+        self._hidden_vis_was  = None
+        self._hidden_lock_was = None
+
+    def remove_preview_after_replace(self):
+        """
+        After double-click replace: unload + remove reference and delete
+        |_GeoPicker_Preview from the scene.
+        """
+        self.discard_hidden_source_tracking()
+        for ref_node in self._collect_preview_reference_nodes():
+            PreviewManager._remove_reference_node(ref_node)
+        self._remove_stale_preview_transforms(None)
+        for node in (_cmds().ls(_PREVIEW_TRANSFORM + "*", long=True) or []):
+            if not node or not _cmds().objExists(node):
+                continue
+            try:
+                if _cmds().nodeType(node) != "transform":
+                    continue
+            except Exception:
+                continue
+            try:
+                if _cmds().referenceQuery(node, isNodeReferenced=True):
+                    continue
+            except Exception:
+                pass
+            leaf = node.split("|")[-1].split(":")[-1]
+            if leaf == "GeoPickerReplaceMesh":
+                continue
+            try:
+                _cmds().delete(node)
+            except Exception:
+                pass
+        PreviewManager._cleanup_orphan_preview_shaders()
+        self._reset_state()
+
+    # ------------------------------------------------------------------
+    # Preview load / swap
+    # ------------------------------------------------------------------
+
+    def _preview_internal(self, fbx_path, source_node):
+        if not os.path.isfile(fbx_path):
+            _cmds().warning(
+                "[GeoPicker] Preview: FBX not found: {0}".format(fbx_path)
+            )
+            return
+
+        ref_node = self._resolve_ref_node()
+        self._restore_source_visibility()
+
+        if ref_node:
+            self._ensure_reference_loaded(ref_node)
+            if self._prev_path != fbx_path:
+                self._swap_reference(fbx_path, source_node, ref_node)
+            else:
+                self._ref_node = ref_node
+                self._ref_root = self._resolve_preview_dag_root()
+                self._finish_preview_setup(source_node)
+        else:
+            self._create_reference(fbx_path, source_node)
+
+    def _create_reference(self, fbx_path, source_node):
+        """Create the single preview reference (first use only)."""
+        existing = self._collect_preview_reference_nodes()
+        if len(existing) == 1:
+            self._swap_reference(fbx_path, source_node, existing[0])
+            return
+        if len(existing) > 1:
+            keep = existing[0]
+            self._remove_duplicate_preview_references(keep=keep)
+            self._swap_reference(fbx_path, source_node, keep)
+            return
+
+        kwargs = dict(
+            reference=True,
+            namespace=_PREVIEW_NAMESPACE,
+            groupReference=False,
+            mergeNamespacesOnClash=False,
+            returnNewNodes=True,
+            ignoreVersion=True,
+        )
+        try:
+            ref_nodes = _cmds().file(
+                fbx_path, referenceNode=_PREVIEW_REF_NAME, **kwargs
+            )
+        except Exception:
+            ref_nodes = _cmds().file(fbx_path, **kwargs)
+
+        ref_node = None
+        for n in (ref_nodes or []):
+            if _cmds().nodeType(n) == "reference":
+                ref_node = n
+                break
+        if not ref_node:
+            ref_node = self._resolve_ref_node()
+        if not ref_node:
+            _cmds().warning("[GeoPicker] Preview: could not create reference.")
+            return
+
+        self._ref_node = ref_node
+        self._enforce_canonical_preview_root(ref_node)
+        self._remove_stale_preview_transforms(ref_node)
+        self._ref_root = self._resolve_preview_dag_root()
+        if not self._ref_root:
+            _cmds().warning(
+                "[GeoPicker] Preview: no _GeoPicker_Preview in FBX."
+            )
+            return
+
+        self._prev_path = fbx_path
+        self._finish_preview_setup(source_node)
+
+    def _swap_reference(self, fbx_path, source_node, ref_node):
+        """Unload then load the same reference — reuse |_GeoPicker_Preview slot."""
+        self._remove_stale_preview_transforms(ref_node)
+        try:
+            _cmds().file(unloadReference=ref_node)
+        except Exception:
+            pass
+        self._remove_stale_preview_transforms(ref_node)
+        try:
+            _cmds().file(
+                fbx_path,
+                loadReference=ref_node,
+                ignoreVersion=True,
+                prompt=False,
+            )
+        except Exception as e:
+            _cmds().warning(
+                "[GeoPicker] Preview: loadReference failed: {0}".format(e)
+            )
+            return
+
+        self._ref_node = self._resolve_ref_node() or ref_node
+        self._enforce_canonical_preview_root(self._ref_node)
+        self._remove_stale_preview_transforms(self._ref_node)
+        self._ref_root = self._resolve_preview_dag_root()
+        if not self._ref_root:
+            _cmds().warning(
+                "[GeoPicker] Preview: _GeoPicker_Preview missing after swap."
+            )
+            return
+
+        self._prev_path = fbx_path
+        self._finish_preview_setup(source_node)
+
+    def _finish_preview_setup(self, source_node):
+        if not self._ref_root or not _cmds().objExists(self._ref_root):
+            return
+        self._set_preview_visibility(self._ref_root, True)
+        # World pose is baked into FBX at export; never parent/xform the preview node.
+        self._apply_cyan_shader(self._ref_root)
+        self._clear_preview_override(self._ref_root)
+        self._hide_source(source_node)
+
+    def _remove_stale_preview_transforms(self, keep_ref_node=None):
+        """Delete orphan _GeoPicker_Preview* transforms outside the active ref."""
+        allowed = set()
+        if keep_ref_node and _cmds().objExists(keep_ref_node):
+            try:
+                allowed = set(
+                    _cmds().referenceQuery(
+                        keep_ref_node, nodes=True, dagPath=True
+                    ) or []
+                )
+            except Exception:
+                pass
+        for node in (_cmds().ls(_PREVIEW_TRANSFORM + "*", long=True) or []):
+            if not node or not _cmds().objExists(node):
+                continue
+            try:
+                if _cmds().nodeType(node) != "transform":
+                    continue
+            except Exception:
+                continue
+            if node in allowed:
+                continue
+            try:
+                if keep_ref_node and _cmds().referenceQuery(
+                    node, isNodeReferenced=True
+                ):
+                    refn = _cmds().referenceQuery(node, referenceNode=True)
+                    if refn == keep_ref_node:
+                        continue
+            except Exception:
+                pass
+            try:
+                _cmds().delete(node)
+            except Exception:
+                pass
+
+    def _enforce_canonical_preview_root(self, ref_node):
+        """Keep the preview DAG name exactly _GeoPicker_Preview (not ...1)."""
+        if not ref_node:
+            return
+        try:
+            nodes = _cmds().referenceQuery(
+                ref_node, nodes=True, dagPath=True
+            ) or []
+        except Exception:
+            return
+        targets = []
+        for n in nodes:
+            if not n or not _cmds().objExists(n):
+                continue
+            try:
+                if _cmds().nodeType(n) != "transform":
+                    continue
+            except Exception:
+                continue
+            leaf = n.split("|")[-1].split(":")[-1]
+            if PreviewManager._is_preview_transform_name(leaf):
+                targets.append(n)
+        if not targets:
+            return
+        primary = sorted(targets, key=lambda p: p.count("|"))[0]
+        leaf = primary.split("|")[-1].split(":")[-1]
+        if leaf == _PREVIEW_TRANSFORM:
+            self._ref_root = primary
+            return
+        try:
+            short_parent = primary.rsplit("|", 1)[0]
+            if short_parent and short_parent != primary:
+                new_path = _cmds().rename(
+                    primary, "{0}|{1}".format(short_parent, _PREVIEW_TRANSFORM)
+                )
+            else:
+                new_path = _cmds().rename(primary, _PREVIEW_TRANSFORM)
+            self._ref_root = new_path
+        except Exception:
+            try:
+                self._ref_root = _cmds().rename(primary, _PREVIEW_TRANSFORM)
+            except Exception:
+                self._ref_root = primary
+        for extra in targets:
+            if extra != self._ref_root and _cmds().objExists(extra):
                 try:
-                    cmds.delete(c)
+                    _cmds().delete(extra)
                 except Exception:
                     pass
 
+    def _hide_internal(self):
+        self._restore_source_visibility()
+        ref_node = self._resolve_ref_node()
+        if ref_node and _cmds().objExists(ref_node):
+            root = self._resolve_preview_dag_root()
+            if root:
+                self._set_preview_visibility(root, False)
+            try:
+                _cmds().file(unloadReference=ref_node)
+            except Exception:
+                pass
+        self._ref_root = None
+
+    @staticmethod
+    def _ensure_reference_loaded(ref_node):
+        if not ref_node or not _cmds().objExists(ref_node):
+            return
+        try:
+            loaded = _cmds().referenceQuery(ref_node, isLoaded=True)
+            if not loaded:
+                _cmds().file(loadReference=ref_node)
+        except Exception:
+            try:
+                _cmds().file(loadReference=ref_node)
+            except Exception:
+                pass
+
+    @staticmethod
+    def _set_preview_visibility(root, visible):
+        if not root or not _cmds().objExists(root):
+            return
+        attr = "{0}.visibility".format(root)
+        try:
+            _cmds().setAttr(attr, bool(visible))
+        except Exception:
+            pass
+        for child in (
+            _cmds().listRelatives(root, allDescendents=True, fullPath=True) or []
+        ):
+            try:
+                _cmds().setAttr("{0}.visibility".format(child), bool(visible))
+            except Exception:
+                pass
+
+    # ------------------------------------------------------------------
+    # Reference discovery
+    # ------------------------------------------------------------------
+
+    def _collect_preview_reference_nodes(self):
+        found = []
+        for r in (_cmds().ls(type="reference") or []):
+            short = r.split("|")[-1]
+            if short in ("shared", "_shared"):
+                continue
+            has_preview = False
+            try:
+                nodes = _cmds().referenceQuery(
+                    r, nodes=True, dagPath=True
+                ) or []
+                for n in nodes:
+                    if not n:
+                        continue
+                    leaf = n.split("|")[-1].split(":")[-1]
+                    if PreviewManager._is_preview_transform_name(leaf):
+                        has_preview = True
+                        break
+            except Exception:
+                pass
+            if not has_preview and self._is_geopicker_preview_reference(short):
+                has_preview = True
+            if has_preview:
+                found.append(r)
+        return found
+
+    def _remove_all_preview_references(self):
+        for r in self._collect_preview_reference_nodes():
+            PreviewManager._remove_reference_node(r)
+        self._reset_state()
+
+    def _remove_duplicate_preview_references(self, keep=None):
+        for r in self._collect_preview_reference_nodes():
+            if keep and r == keep:
+                continue
+            PreviewManager._remove_reference_node(r)
+
+    @staticmethod
+    def _reference_points_to(ref_node, fbx_path):
+        if not ref_node or not fbx_path:
+            return False
+        try:
+            loaded = _cmds().referenceQuery(
+                ref_node, filename=True, withoutCopyNumber=True
+            )
+        except Exception:
+            try:
+                loaded = _cmds().referenceQuery(ref_node, filename=True)
+            except Exception:
+                return False
+        if not loaded:
+            return False
+        return (
+            os.path.normcase(os.path.normpath(loaded))
+            == os.path.normcase(os.path.normpath(fbx_path))
+        )
+
+    @staticmethod
+    def _remove_reference_node(ref_node):
+        if not ref_node or not _cmds().objExists(ref_node):
+            return
+        try:
+            _cmds().file(unloadReference=ref_node)
+        except Exception:
+            pass
+        try:
+            _cmds().file(ref_node, removeReference=True)
+        except Exception:
+            pass
+        if _cmds().objExists(ref_node):
+            try:
+                if _cmds().nodeType(ref_node) == "reference":
+                    _cmds().lockNode(ref_node, lock=False)
+                    _cmds().delete(ref_node)
+            except Exception:
+                pass
+
+    def _resolve_ref_node(self):
+        if self._ref_node and _cmds().objExists(self._ref_node):
+            if _cmds().nodeType(self._ref_node) == "reference":
+                return self._ref_node
+
+        refs = self._collect_preview_reference_nodes()
+        if len(refs) == 1:
+            return refs[0]
+        if len(refs) > 1:
+            keep = refs[0]
+            self._remove_duplicate_preview_references(keep=keep)
+            return keep
+
+        for name in (_PREVIEW_REF_NAME, _PREVIEW_REF_NAME + "RN"):
+            if _cmds().objExists(name) and _cmds().nodeType(name) == "reference":
+                return name
+        return None
+
+    def _resolve_preview_dag_root(self):
+        ref_node = self._resolve_ref_node()
+        if not ref_node:
+            for node in (_cmds().ls(_PREVIEW_TRANSFORM, long=True) or []):
+                if _cmds().nodeType(node) == "transform":
+                    return node
+            return None
+
+        self._ensure_reference_loaded(ref_node)
+        try:
+            nodes = _cmds().referenceQuery(
+                ref_node, nodes=True, dagPath=True
+            ) or []
+        except Exception:
+            try:
+                nodes = _cmds().referenceQuery(ref_node, nodes=True) or []
+            except Exception:
+                nodes = []
+
+        matches = []
+        for n in nodes:
+            if not n or not _cmds().objExists(n):
+                continue
+            try:
+                if _cmds().nodeType(n) != "transform":
+                    continue
+            except Exception:
+                continue
+            leaf = n.split("|")[-1].split(":")[-1]
+            if PreviewManager._is_preview_transform_name(leaf):
+                matches.append(n)
+
+        if not matches:
+            for node in (_cmds().ls(_PREVIEW_TRANSFORM, long=True) or []):
+                if _cmds().nodeType(node) == "transform":
+                    return node
+            return None
+
+        for n in matches:
+            leaf = n.split("|")[-1].split(":")[-1]
+            if leaf == _PREVIEW_TRANSFORM:
+                return n
+
+        def _depth(path):
+            return path.count("|")
+
+        matches.sort(key=_depth)
+        return matches[0]
+
+    def _unwrap_legacy_preview_namespace(self):
+        legacy_roots = ("GeoPickerPrev", "GeoPickerPreview")
+        for ns_name in legacy_roots:
+            if not _cmds().namespace(exists=ns_name):
+                continue
+            try:
+                _cmds().namespace(setNamespace=":")
+                if _cmds().namespace(exists=ns_name):
+                    _cmds().namespace(
+                        removeNamespace=ns_name,
+                        mergeNamespaceWithRoot=True,
+                    )
+            except Exception:
+                pass
+
+    def _reset_state(self):
         self._ref_node  = None
         self._ref_root  = None
         self._prev_path = None
-        self._ns        = None
+
+    def _remove_stale_preview_nodes(self):
+        refs = self._collect_preview_reference_nodes()
+        if len(refs) > 1:
+            self._remove_duplicate_preview_references(keep=refs[0])
+
+    @staticmethod
+    def _is_preview_transform_name(leaf):
+        if not leaf:
+            return False
+        if leaf == _PREVIEW_TRANSFORM:
+            return True
+        if leaf.startswith(_PREVIEW_TRANSFORM):
+            return True
+        return False
+
+    @staticmethod
+    def _is_geopicker_preview_reference(short_name):
+        if not short_name:
+            return False
+        if short_name == _PREVIEW_REF_NAME:
+            return True
+        if "GeoPickerPreview" in short_name or "GeoPickerPrev" in short_name:
+            return True
+        return False
+
+    @staticmethod
+    def _cleanup_orphan_preview_shaders():
+        keep = ("_GeoPickerPreviewShader", "_GeoPickerPreviewSG")
+        for node in (_cmds().ls("_GeoPickerPreview*", long=True) or []):
+            short = node.split("|")[-1]
+            if short in keep:
+                continue
+            if short.startswith("_GeoPickerPreview"):
+                try:
+                    _cmds().delete(node)
+                except Exception:
+                    pass
 
     # ------------------------------------------------------------------
-    # Internal helpers
+    # Source visibility / xform
     # ------------------------------------------------------------------
 
     def _hide_source(self, source_node):
-        """Hide source_node, recording its prior visibility / lock state."""
-        if not source_node or not cmds.objExists(source_node):
+        if not source_node or not _cmds().objExists(source_node):
             return
         attr = "{0}.visibility".format(source_node)
         try:
-            self._hidden_lock_was = bool(cmds.getAttr(attr, lock=True))
-            self._hidden_vis_was  = bool(cmds.getAttr(attr))
+            self._hidden_lock_was = bool(_cmds().getAttr(attr, lock=True))
+            self._hidden_vis_was  = bool(_cmds().getAttr(attr))
             if self._hidden_lock_was:
-                cmds.setAttr(attr, lock=False)
-            cmds.setAttr(attr, False)
+                _cmds().setAttr(attr, lock=False)
+            _cmds().setAttr(attr, False)
             if self._hidden_lock_was:
-                cmds.setAttr(attr, lock=True)
+                _cmds().setAttr(attr, lock=True)
             self._hidden_src = source_node
         except Exception as e:
-            cmds.warning(
+            _cmds().warning(
                 "[GeoPicker] Preview: could not hide source {0}: {1}".format(
                     source_node, e
                 )
             )
 
     def _restore_source_visibility(self):
-        """Reverse _hide_source — put the original mesh's visibility back."""
         if not self._hidden_src:
             return
         attr = "{0}.visibility".format(self._hidden_src)
         try:
-            if cmds.objExists(self._hidden_src):
+            if _cmds().objExists(self._hidden_src):
                 if self._hidden_lock_was:
-                    cmds.setAttr(attr, lock=False)
+                    _cmds().setAttr(attr, lock=False)
                 if self._hidden_vis_was is not None:
-                    cmds.setAttr(attr, bool(self._hidden_vis_was))
+                    _cmds().setAttr(attr, bool(self._hidden_vis_was))
                 if self._hidden_lock_was:
-                    cmds.setAttr(attr, lock=True)
+                    _cmds().setAttr(attr, lock=True)
         except Exception:
             pass
         finally:
@@ -278,106 +642,60 @@ class PreviewManager(object):
 
     @staticmethod
     def _restore_selection(saved_sel):
-        """Re-select exactly the saved nodes (filtered to ones that still exist).
-
-        We never select a fallback — if the user's original selection is gone,
-        we clear instead of picking something else.  This is what makes the
-        tool stop "hijacking" the user's selection.
-        """
         try:
-            existing = [n for n in saved_sel if cmds.objExists(n)]
+            existing = [n for n in saved_sel if _cmds().objExists(n)]
             if existing:
-                cmds.select(existing, replace=True, noExpand=True)
+                _cmds().select(existing, replace=True, noExpand=True)
             else:
-                cmds.select(clear=True)
+                _cmds().select(clear=True)
         except Exception:
             pass
 
-    def _unique_namespace(self, base):
-        """Return a namespace string guaranteed not to already exist."""
-        ns = base
-        counter = 0
-        while cmds.namespace(exists=ns):
-            counter += 1
-            ns = "{0}{1}".format(base, counter)
-        return ns
-
-    def _ensure_preview_group(self):
-        """Create the preview group node if it doesn't exist."""
-        if not cmds.objExists(_PREVIEW_GROUP):
-            grp = cmds.group(empty=True, name=_PREVIEW_GROUP, world=True)
-            cmds.setAttr("{0}.visibility".format(grp), True)
-            try:
-                cmds.setAttr("{0}.overrideEnabled".format(grp), 1)
-                cmds.setAttr("{0}.overrideDisplayType".format(grp), 2)
-            except Exception:
-                pass
-        return _PREVIEW_GROUP
-
-    def _cleanup_preview_group(self):
-        """Delete the preview group if it's empty."""
-        if cmds.objExists(_PREVIEW_GROUP):
-            children = cmds.listRelatives(_PREVIEW_GROUP, children=True, fullPath=True)
-            if not children:
-                try:
-                    cmds.delete(_PREVIEW_GROUP)
-                except Exception:
-                    pass
-
     @staticmethod
     def _apply_cyan_shader(root):
-        """
-        Apply a uniform sky-blue Lambert material to every mesh under root.
-        Creates the shared _GeoPickerPreviewShader on first use; reuses it
-        for every preview so all low-poly previews look identical.
-        """
         shader_name = "_GeoPickerPreviewShader"
         sg_name     = "_GeoPickerPreviewSG"
 
-        if not cmds.objExists(shader_name):
-            shader = cmds.shadingNode("lambert", asShader=True, name=shader_name)
-            sg     = cmds.sets(renderable=True, noSurfaceShader=True,
-                               empty=True, name=sg_name)
-            cmds.connectAttr("{0}.outColor".format(shader),
-                             "{0}.surfaceShader".format(sg), force=True)
-            cmds.setAttr("{0}.color".format(shader),
-                         0.30, 0.62, 0.95, type="double3")
-            cmds.setAttr("{0}.transparency".format(shader),
-                         0.0, 0.0, 0.0, type="double3")
-            cmds.setAttr("{0}.ambientColor".format(shader),
-                         0.18, 0.32, 0.50, type="double3")
+        if not _cmds().objExists(shader_name):
+            shader = _cmds().shadingNode(
+                "lambert", asShader=True, name=shader_name
+            )
+            sg = _cmds().sets(
+                renderable=True,
+                noSurfaceShader=True,
+                empty=True,
+                name=sg_name,
+            )
+            _cmds().connectAttr(
+                "{0}.outColor".format(shader),
+                "{0}.surfaceShader".format(sg),
+                force=True,
+            )
+            _cmds().setAttr(
+                "{0}.color".format(shader), 0.30, 0.62, 0.95, type="double3"
+            )
         else:
-            try:
-                cmds.setAttr("{0}.color".format(shader_name),
-                             0.30, 0.62, 0.95, type="double3")
-                cmds.setAttr("{0}.transparency".format(shader_name),
-                             0.0, 0.0, 0.0, type="double3")
-            except Exception:
-                pass
             sg = sg_name
 
-        # Collect all meshes under root (including root itself)
-        meshes = cmds.listRelatives(root, allDescendents=True,
-                                    type="mesh", fullPath=True) or []
+        meshes = _cmds().listRelatives(
+            root, allDescendents=True, type="mesh", fullPath=True
+        ) or []
         for mesh in meshes:
             try:
-                cmds.sets(mesh, edit=True, forceElement=sg)
+                _cmds().sets(mesh, edit=True, forceElement=sg)
             except Exception:
                 pass
 
     @staticmethod
-    def _set_selectable(root, selectable):
-        """Toggle overrideDisplayType to make nodes non-selectable (reference mode)."""
+    def _clear_preview_override(root):
+        """Preview is normal selectable geometry (no reference/template override)."""
         nodes = [root] + (
-            cmds.listRelatives(root, allDescendents=True, fullPath=True) or []
+            _cmds().listRelatives(root, allDescendents=True, fullPath=True) or []
         )
         for n in nodes:
-            if not cmds.objExists(n):
+            if not _cmds().objExists(n):
                 continue
             try:
-                cmds.setAttr("{0}.overrideEnabled".format(n), 1)
-                # displayType 2 = reference (drawn but not selectable)
-                cmds.setAttr("{0}.overrideDisplayType".format(n),
-                             0 if selectable else 2)
+                _cmds().setAttr("{0}.overrideEnabled".format(n), 0)
             except Exception:
                 pass

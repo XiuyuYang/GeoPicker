@@ -41,6 +41,12 @@ for _mod in list(sys.modules.keys()):
 
 import maya.cmds as cmds
 
+try:
+    from core.preview_manager import PreviewManager
+    PreviewManager()._remove_stale_preview_nodes()
+except Exception:
+    pass
+
 REPORT_PATH = os.path.join(ROOT, "temp", "smoke_report.json")
 WORK_DIR = os.path.join(tempfile.gettempdir(), "GeoPicker_smoke_work")
 TEST_MESH = "GeoPicker_smoke_sphere"
@@ -59,14 +65,17 @@ def record(name, passed, detail=""):
 
 
 def _preview_refs_left():
-    """Return True if any preview reference namespace/node remains."""
-    try:
-        if cmds.namespace(exists="_GeoPickerPreview"):
+    for r in (cmds.ls(type="reference") or []):
+        short = r.split("|")[-1]
+        if "GeoPickerPreview" in short:
             return True
-    except Exception:
-        pass
-    if cmds.objExists("_GeoPicker_Preview"):
-        kids = cmds.listRelatives("_GeoPicker_Preview", children=True) or []
+    for n in (cmds.ls("_GeoPicker_Preview", long=True) or []):
+        try:
+            if cmds.referenceQuery(n, isNodeReferenced=True):
+                return True
+        except Exception:
+            pass
+        kids = cmds.listRelatives(n, children=True, fullPath=True) or []
         if kids:
             return True
     return False
@@ -96,6 +105,7 @@ except Exception as e:
 
 # 2) Maya PolyReduce generates FBX (explicit plugin — not Houdini)
 fbx_path = None
+smoke_mesh_long = None
 poly_plugin = None
 for p in plugins:
     if p["meta"].get("id") == "maya_polyreduce":
@@ -103,26 +113,25 @@ for p in plugins:
         break
 
 try:
-    cmds.polySphere(name=TEST_MESH, radius=1, subdivisionsAxis=8,
-                    subdivisionsHeight=6)
-    mesh_long = cmds.ls(TEST_MESH, long=True)[0]
+    sphere = cmds.polySphere(name=TEST_MESH, radius=1, subdivisionsAxis=8,
+                             subdivisionsHeight=6)[0]
+    smoke_mesh_long = cmds.ls(sphere, long=True)[0]
     if not poly_plugin:
         record("polyreduce_fbx", False, "maya_polyreduce plugin missing")
     else:
         fbx_path = poly_plugin["module"].generate_simplified(
-            mesh_long, WORK_DIR, {"percentage": 50.0})
+            smoke_mesh_long, WORK_DIR, {"percentage": 50.0})
         record("polyreduce_fbx", fbx_path and os.path.isfile(fbx_path),
                fbx_path or "no path")
 except Exception as e:
     record("polyreduce_fbx", False, traceback.format_exc())
 
 # 3) Preview load + clear
-if fbx_path and os.path.isfile(fbx_path):
+if fbx_path and os.path.isfile(fbx_path) and smoke_mesh_long:
     try:
         from core.preview_manager import PreviewManager
-        mesh_long = cmds.ls(TEST_MESH, long=True)[0]
         pm = PreviewManager()
-        pm.preview(fbx_path, mesh_long)
+        pm.preview(fbx_path, smoke_mesh_long)
         has_ref = _preview_refs_left()
         pm.clear()
         cleared = not _preview_refs_left()
@@ -134,15 +143,14 @@ else:
     record("preview_clear", False, "skipped: no fbx")
 
 # 4) Cache manager round-trip
-if fbx_path and poly_plugin:
+if fbx_path and poly_plugin and smoke_mesh_long:
     try:
         from core.cache_manager import CacheManager
         cm = CacheManager(WORK_DIR)
-        mesh_long = cmds.ls(TEST_MESH, long=True)[0]
         pid = poly_plugin["meta"]["id"]
-        cm.set(mesh_long, pid, fbx_path)
+        cm.set(smoke_mesh_long, pid, fbx_path)
         cm.save()
-        got = cm.get(mesh_long, pid)
+        got = cm.get(smoke_mesh_long, pid)
         record("cache_roundtrip", got == fbx_path,
                "got={0}".format(got))
     except Exception as e:
@@ -151,13 +159,12 @@ else:
     record("cache_roundtrip", False, "skipped: no fbx")
 
 # 5) Dock closeEvent cleanup (no UI show — direct instance)
-if fbx_path and os.path.isfile(fbx_path):
+if fbx_path and os.path.isfile(fbx_path) and smoke_mesh_long:
     try:
         from ui.dock import GeoPickerDock
         from PySide2.QtGui import QCloseEvent
         dock = GeoPickerDock()
-        dock._preview_mgr.preview(
-            fbx_path, cmds.ls(TEST_MESH, long=True)[0])
+        dock._preview_mgr.preview(fbx_path, smoke_mesh_long)
         dock.closeEvent(QCloseEvent())
         watcher_stopped = (
             dock._watcher is None or dock._watcher._job_id is None)

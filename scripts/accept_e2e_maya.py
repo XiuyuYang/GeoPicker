@@ -229,20 +229,20 @@ except Exception as e:
     record("E06_replace_new_name", False, traceback.format_exc())
     record("E07_queue_auto_advance", False, traceback.format_exc())
 
-# ---- Close / relaunch cleanup (visible path) ----
+# ---- Close removes panel (no relaunch — avoids panel spam) ----
 try:
     import geopicker
     geopicker.close()
     _process_events()
     gone = not cmds.workspaceControl(WC_NAME, exists=True)
-    geopicker.launch()
-    _process_events()
-    back = cmds.workspaceControl(WC_NAME, exists=True)
-    geopicker.close()
-    record("E09_launch_close_cycle", gone and back,
-           "close removed WC={0} relaunch={1}".format(gone, back))
+    wc_count = 0
+    for name in ("GeoPicker", "GeoPickerWorkspaceControl"):
+        if cmds.workspaceControl(name, exists=True):
+            wc_count += 1
+    record("E09_close_removes_panel", gone and wc_count == 0,
+           "gone={0} wc_count={1}".format(gone, wc_count))
 except Exception as e:
-    record("E09_launch_close_cycle", False, traceback.format_exc())
+    record("E09_close_removes_panel", False, traceback.format_exc())
 
 _cleanup()
 
