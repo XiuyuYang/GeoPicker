@@ -195,3 +195,13 @@ Maps to `GEOPICKER_PLAN.md` (23 automated checks + documented deviations):
 python scripts/run_design_verify.py
 ```
 verify: exit 0, `temp/design_verify_report.json` has `"ok": true`.
+
+### Release 1 Acceptance (full suite)
+
+```bash
+python scripts/run_smoke.py
+python scripts/run_design_verify.py
+python scripts/run_accept_e2e.py
+```
+
+Human checklist: see `ACCEPTANCE.md`.

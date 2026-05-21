@@ -402,7 +402,7 @@ def load_fbx_mesh(fbx_path):
 - [x] 初始化项目结构
 - [x] 插件加载器（plugin_loader.py）
 - [x] workspaceControl 停靠面板（dock.py）
-- [ ] QOpenGLWidget 渲染器（plugin_panel.py）— 已降级为纯 QPainter 软件渲染
+- [x] QOpenGLWidget 渲染器（plugin_panel.py）— 已降级为纯 QPainter 软件渲染（见 ACCEPTANCE.md D03）
 - [x] FBX Python SDK 加载与网格提取
 - [x] 实色 + 线框渲染（Painter 实现）
 - [x] 鼠标旋转 / 滚轮缩放

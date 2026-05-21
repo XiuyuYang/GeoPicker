@@ -567,6 +567,8 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
                 new_nodes = set(b["long_name"] for b in batch_list)
                 if old_nodes != new_nodes:
                     self._current_idx = 0
+                    self._gen_batch = []
+                    self._gen_batch_pos = 0
                 else:
                     if 0 <= self._current_idx < len(batch_list):
                         pass  # idx still valid
@@ -1081,10 +1083,8 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             self._cache_mgr.save()
         except Exception:
             pass
-        # Clear the generation queue so the next selection change uses cache
-        # display rather than navigating within the old gen_batch.
-        self._gen_batch     = []
-        self._gen_batch_pos = 0
+        # Keep _gen_batch so the artist can review/replace and auto-advance
+        # through the batch after generation finishes (Release 1 workflow).
         try:
             self._progress_bar.setValue(100)
             n = self._cache_mgr.node_count()
