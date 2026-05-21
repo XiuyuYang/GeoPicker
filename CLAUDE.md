@@ -187,3 +187,11 @@ Requires Maya with `scripts/mayabridge_server.py` running (port 50012):
 python scripts/run_smoke.py
 ```
 verify: exit 0, `temp/smoke_report.json` has `"ok": true`.
+
+### Design Compliance Test
+
+Maps to `GEOPICKER_PLAN.md` (23 automated checks + documented deviations):
+```bash
+python scripts/run_design_verify.py
+```
+verify: exit 0, `temp/design_verify_report.json` has `"ok": true`.
