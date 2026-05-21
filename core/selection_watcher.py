@@ -80,7 +80,7 @@ class SelectionWatcher(object):
         sel = cmds.ls(selection=True, long=True) or []
 
         if not sel:
-            return [], u"请在 Maya 中选择含子模型的顶层节点"
+            return [], u"请在 Maya 中选择模型"
 
         # If EVERY selected node is a GeoPicker-internal node (preview ref,
         # originals group, etc.) treat this as an "internal" selection and
@@ -114,9 +114,9 @@ class SelectionWatcher(object):
         ]
 
         if len(batch) == 1:
-            msg = u"已选择 1 个模型，点击生成开始"
+            msg = u"已选择 1 个模型"
         else:
-            msg = u"已选择 {0} 个模型，点击生成开始".format(len(batch))
+            msg = u"已选择 {0} 个模型".format(len(batch))
 
         return batch, msg
 

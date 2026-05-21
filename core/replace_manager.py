@@ -42,6 +42,10 @@ class ReplaceManager(object):
 
         Returns:
             str or None: Long name of the new node if successful.
+
+        The user's Maya selection is preserved across this call.  If the
+        user had source_node selected, the selection is updated to point at
+        the new node (so the user does not lose their selection slot).
         """
         if not os.path.isfile(fbx_path):
             cmds.warning("[GeoPicker] Replace: FBX not found: {0}".format(fbx_path))
@@ -50,6 +54,10 @@ class ReplaceManager(object):
         if not cmds.objExists(source_node):
             cmds.warning("[GeoPicker] Replace: source node gone: {0}".format(source_node))
             return None
+
+        # Snapshot selection so FBX import / parent / rename side-effects
+        # don't hijack the user's active selection.
+        saved_sel = cmds.ls(selection=True, long=True) or []
 
         short_name = source_node.split("|")[-1]
         new_name   = short_name + _NEW_SUFFIX
@@ -145,10 +153,42 @@ class ReplaceManager(object):
 
             # Return long name
             result = cmds.ls(new_root, long=True)
-            return result[0] if result else new_root
+            final_node = result[0] if result else new_root
+
+            # ---- Restore user selection ----
+            # If the user had source_node selected, swap that entry in the
+            # saved selection for the newly created node — this is what they
+            # would naturally expect.  All other selected nodes are restored
+            # verbatim.  If the saved selection only contained nodes that no
+            # longer exist, we clear instead of picking a fallback.
+            try:
+                src_short = source_node.split("|")[-1]
+                replaced_sel = []
+                for n in saved_sel:
+                    if n == source_node or n.endswith("|" + src_short):
+                        if final_node and cmds.objExists(final_node):
+                            replaced_sel.append(final_node)
+                    elif cmds.objExists(n):
+                        replaced_sel.append(n)
+                if replaced_sel:
+                    cmds.select(replaced_sel, replace=True, noExpand=True)
+                else:
+                    cmds.select(clear=True)
+            except Exception:
+                pass
+
+            return final_node
 
         except Exception as e:
             cmds.warning("[GeoPicker] Replace error: {0}".format(e))
+            try:
+                existing = [n for n in saved_sel if cmds.objExists(n)]
+                if existing:
+                    cmds.select(existing, replace=True, noExpand=True)
+                else:
+                    cmds.select(clear=True)
+            except Exception:
+                pass
             return None
 
         finally:

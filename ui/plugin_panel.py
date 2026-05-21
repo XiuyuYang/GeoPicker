@@ -23,18 +23,24 @@ from PySide2 import QtCore, QtGui, QtWidgets
 from core.lod_manager import QUEUED, RUNNING, DONE, FAILED
 
 # ---- colour palette ----
-_BG         = "#2b2b2b"
-_BG_PANEL   = "#333333"
-_SEP        = "#444444"
-_FG_MAIN    = "#dddddd"
-_FG_DIM     = "#888888"
-_FG_OK      = "#80c080"
-_FG_WARN    = "#e09050"
-_FG_ERR     = "#e06060"
-_ACCENT     = "#4a90d9"
+# We layer subtle alpha tints over Maya's own panel colour rather than
+# painting an opaque dark background, so the tool blends with native UI.
+_BG          = "rgba(0,0,0,40)"          # inner card body
+_BG_SOFT     = "rgba(59,138,255,28)"     # selected card body
+_VIEWER_BG_OPAQUE = QtGui.QColor(58, 58, 58)        # MeshViewer fallback
+_VIEWER_BG_HOT    = QtGui.QColor(46, 70, 110)       # MeshViewer when selected
+_BORDER      = "rgba(255,255,255,30)"
+_BORDER_HOT  = "#3b8aff"
+_FG_MAIN     = "#dcdcdc"
+_FG_DIM      = "#9aa0a8"
+_FG_FAINT    = "#6b7079"
+_FG_OK       = "#7bcf99"
+_FG_WARN     = "#e0a262"
+_FG_ERR      = "#e06b6b"
+_ACCENT      = "#3b8aff"
 
-PANEL_HEIGHT = 200
-PANEL_MIN_W  = 200
+PANEL_HEIGHT = 230
+PANEL_MIN_W  = 230
 
 # Max faces rendered per frame (software renderer performance cap)
 _MAX_RENDER_FACES = 6000
@@ -142,6 +148,10 @@ def load_fbx_mesh(fbx_path):
 
     new_nodes = []
     ns = ""
+    # Snapshot the user's current selection so we can restore it after the
+    # FBX import side-effects.  cmds.file(i=True) silently selects the imported
+    # nodes which would otherwise hijack the user's Maya selection.
+    saved_sel = _cmds.ls(selection=True, long=True) or []
     try:
         # ---- Pick a temporary namespace ----
         ns_base = "_GPLoader"
@@ -257,6 +267,19 @@ def load_fbx_mesh(fbx_path):
             except Exception:
                 pass
 
+        # ---- Restore user selection ----
+        # cmds.file(i=True) and cmds.delete() both touch Maya's active
+        # selection.  Restore exactly what the user had before this call.
+        try:
+            existing = [n for n in saved_sel if _cmds.objExists(n)]
+            if existing:
+                _cmds.select(existing, replace=True, noExpand=True)
+            else:
+                # Original selection is gone — clear, don't pick something else.
+                _cmds.select(clear=True)
+        except Exception:
+            pass
+
 
 # ======================================================================
 # Software 3-D Viewer  (QPainter -- no OpenGL)
@@ -281,8 +304,9 @@ class MeshViewer(QtWidgets.QWidget):
 
     def __init__(self, parent=None):
         super(MeshViewer, self).__init__(parent)
-        self.setMinimumSize(PANEL_MIN_W, PANEL_HEIGHT)
-        self.setFixedHeight(PANEL_HEIGHT)
+        # Viewer fills the area between title and footer (caller controls
+        # exact height); we just enforce a sane minimum.
+        self.setMinimumSize(PANEL_MIN_W - 8, 100)
 
         # Mesh data
         self._positions  = None   # array('f') flat x,y,z per vertex
@@ -362,11 +386,15 @@ class MeshViewer(QtWidgets.QWidget):
         w = self.width()
         h = self.height()
 
-        # Background
-        painter.fillRect(0, 0, w, h, QtGui.QColor(43, 43, 43))
+        # Background — solid neutral grey so the mesh always reads, regardless
+        # of the panel's translucent card tint underneath.
+        painter.fillRect(0, 0, w, h, _VIEWER_BG_OPAQUE)
 
         if self._face_count == 0 or self._positions is None:
-            painter.setPen(QtGui.QColor(100, 100, 100))
+            painter.setPen(QtGui.QColor(_FG_FAINT))
+            font = QtGui.QFont()
+            font.setPointSize(9)
+            painter.setFont(font)
             painter.drawText(self.rect(), QtCore.Qt.AlignCenter, self._placeholder)
             painter.end()
             return
@@ -458,15 +486,16 @@ class MeshViewer(QtWidgets.QWidget):
         faces.sort(key=lambda q: q[0])
 
         # ---- Draw ----
-        wire_pen = QtGui.QPen(QtGui.QColor(50, 50, 55))
+        wire_pen = QtGui.QPen(QtGui.QColor(36, 36, 36))
         wire_pen.setWidth(0)
         no_pen   = QtCore.Qt.NoPen
         no_brush = QtCore.Qt.NoBrush
 
+        # Cooler steel-blue tint reads well on Maya's grey viewport bg.
         for avg_vz, verts, intensity in faces:
-            ir = int(140 * intensity)
+            ir = int(120 * intensity)
             ig = int(140 * intensity)
-            ib = int(148 * intensity)
+            ib = int(170 * intensity)
 
             pts = [QtCore.QPointF(sx[v], sy[v]) for v in verts]
             poly = QtGui.QPolygonF(pts)
@@ -481,18 +510,8 @@ class MeshViewer(QtWidgets.QWidget):
             painter.setBrush(no_brush)
             painter.drawPolygon(poly)
 
-        # ---- Stats overlay (face / vertex count, bottom-left corner) ----
-        if self._face_count > 0:
-            n_v   = len(self._positions) // 3 if self._positions else 0
-            stats = u"{0}f  {1}v".format(self._face_count, n_v)
-            font  = QtGui.QFont("Courier", 7)
-            painter.setFont(font)
-            # Draw text with a subtle drop-shadow for legibility on any background,
-            # without an opaque rectangle that obscures the geometry.
-            painter.setPen(QtGui.QColor(0, 0, 0, 160))
-            painter.drawText(7, h - 3, stats)
-            painter.setPen(QtGui.QColor(200, 200, 200))
-            painter.drawText(6, h - 4, stats)
+        # The face/vertex stats are now rendered in the panel footer
+        # rather than as an overlay, so the viewer stays clean.
 
         painter.end()
 
@@ -533,30 +552,68 @@ class MeshViewer(QtWidgets.QWidget):
 
 
 # ======================================================================
-# Status badge widget
+# Plugin Panel (outer container)
 # ======================================================================
 
-_STATUS_STYLES = {
-    QUEUED:  (u"排队中", "#555555", "#aaaaaa"),
-    RUNNING: (u"生成中", "#4a5a1e", "#c8d870"),
-    DONE:    (u"完成",   "#1e4a1e", "#80c080"),
-    FAILED:  (u"失败",   "#5a1e1e", "#e06060"),
+# Maps task status -> (footer right text)
+_FOOTER_TEXT = {
+    QUEUED:  u"队列等待",
+    RUNNING: u"处理中",
+    DONE:    u"双击应用",
+    FAILED:  u"失败",
 }
 
 
-class _Badge(QtWidgets.QLabel):
-    def set_status(self, status):
-        text, bg, fg = _STATUS_STYLES.get(status, ("?", "#333", "#ccc"))
-        self.setText(text)
+def _fmt_count(n):
+    """Format integer with thousands separator, Python 2/3 compatible."""
+    try:
+        return u"{0:,}".format(int(n))
+    except Exception:
+        return unicode(n) if str is bytes else str(n)
+
+
+class _PreviewBadge(QtWidgets.QLabel):
+    """Small uppercase 'PREVIEW' chip pinned to the top-right of the panel.
+
+    Displayed only when the panel is currently the active preview.
+    """
+
+    def __init__(self, parent=None):
+        super(_PreviewBadge, self).__init__(u"PREVIEW", parent)
         self.setStyleSheet(
-            "background: {bg}; color: {fg}; border-radius: 3px;"
-            " padding: 1px 7px; font-size: 10px;".format(bg=bg, fg=fg)
+            "QLabel {{"
+            "  color: {fg}; background: rgba(59,138,255,40);"
+            "  border: 1px solid {fg}; border-radius: 2px;"
+            "  font-size: 9px; padding: 1px 5px;"
+            "  letter-spacing: 1px;"
+            "}}".format(fg=_ACCENT)
         )
+        self.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents)
+        self.hide()
 
 
-# ======================================================================
-# Plugin Panel (outer container)
-# ======================================================================
+class _ThinProgressBar(QtWidgets.QWidget):
+    """A 3px horizontal progress strip, used in the panel footer."""
+
+    def __init__(self, parent=None):
+        super(_ThinProgressBar, self).__init__(parent)
+        self._value = 0     # 0..100
+        self.setFixedHeight(3)
+        self.setVisible(False)
+
+    def set_value(self, v):
+        self._value = max(0, min(100, int(v)))
+        self.update()
+
+    def paintEvent(self, event):
+        p = QtGui.QPainter(self)
+        w = self.width(); h = self.height()
+        p.fillRect(0, 0, w, h, QtGui.QColor(35, 40, 49))
+        if self._value > 0:
+            fw = int(w * self._value / 100.0)
+            p.fillRect(0, 0, fw, h, QtGui.QColor(_ACCENT))
+        p.end()
+
 
 class PluginPanel(QtWidgets.QFrame):
     """
@@ -570,69 +627,106 @@ class PluginPanel(QtWidgets.QFrame):
 
     def __init__(self, plugin_id, plugin_name, plugin_version="", parent=None):
         super(PluginPanel, self).__init__(parent)
-        self._plugin_id   = plugin_id
-        self._plugin_name = plugin_name
-        self._selected    = False
+        self._plugin_id     = plugin_id
+        self._plugin_name   = plugin_name
+        self._selected      = False
+        self._status        = QUEUED
+        self._gen_seconds   = None    # last generation time, in seconds
+        self._face_count    = 0       # cached for footer display
+        self._gen_start_ms  = None    # epoch ms when RUNNING began (for elapsed time)
 
         self.setMinimumWidth(PANEL_MIN_W)
         self.setSizePolicy(
             QtWidgets.QSizePolicy.Preferred,
             QtWidgets.QSizePolicy.Fixed,
         )
+        self.setFixedHeight(PANEL_HEIGHT)
         self._build_ui(plugin_name, plugin_version)
         self._viewer.installEventFilter(self)
         self._apply_border(False)
+
+        # Internal pulse timer that drives the indeterminate "处理中" bar
+        self._pulse_timer = QtCore.QTimer(self)
+        self._pulse_timer.setInterval(60)
+        self._pulse_timer.timeout.connect(self._on_pulse)
+        self._pulse_value = 0
 
     # ------------------------------------------------------------------
 
     def _build_ui(self, name, version):
         root = QtWidgets.QVBoxLayout(self)
-        root.setContentsMargins(0, 0, 0, 0)
+        root.setContentsMargins(1, 1, 1, 1)   # leave room for the 1-px border
         root.setSpacing(0)
 
         # ---- Title bar ----
         title_bar = QtWidgets.QWidget()
-        title_bar.setFixedHeight(24)
-        title_bar.setStyleSheet(
-            "background: {0}; border-radius: 4px 4px 0 0;".format(_BG_PANEL)
-        )
+        title_bar.setFixedHeight(28)
+        title_bar.setStyleSheet("background: transparent;")
         tb_layout = QtWidgets.QHBoxLayout(title_bar)
-        tb_layout.setContentsMargins(8, 2, 8, 2)
+        tb_layout.setContentsMargins(12, 4, 10, 2)
         tb_layout.setSpacing(6)
 
-        name_lbl = QtWidgets.QLabel(name)
-        name_lbl.setStyleSheet(
-            "color: {0}; font-size: 11px;".format(_FG_MAIN)
+        self._name_lbl = QtWidgets.QLabel(name)
+        self._name_lbl.setStyleSheet(
+            "color: {0}; font-size: 12px; font-weight: 500;".format(_FG_MAIN)
         )
-        tb_layout.addWidget(name_lbl)
-
-        if version:
-            ver_lbl = QtWidgets.QLabel("v{0}".format(version))
-            ver_lbl.setStyleSheet(
-                "color: {0}; font-size: 10px;".format(_FG_DIM)
-            )
-            tb_layout.addWidget(ver_lbl)
-
+        tb_layout.addWidget(self._name_lbl)
         tb_layout.addStretch()
 
-        self._badge = _Badge()
-        self._badge.set_status(QUEUED)
+        # PREVIEW badge — added to the title bar, hidden by default.
+        self._badge = _PreviewBadge(self)
         tb_layout.addWidget(self._badge)
+
+        if version:
+            self._ver_lbl = QtWidgets.QLabel("v{0}".format(version))
+            self._ver_lbl.setStyleSheet(
+                "color: {0}; font-size: 10px;".format(_FG_FAINT)
+            )
+            self._ver_lbl.hide()    # version hidden — badge takes that slot
+            tb_layout.addWidget(self._ver_lbl)
 
         root.addWidget(title_bar)
 
         # ---- 3-D viewer ----
         self._viewer = MeshViewer(self)
-        root.addWidget(self._viewer)
+        root.addWidget(self._viewer, 1)
 
-        # ---- Error label (hidden by default) ----
+        # ---- Footer info bar ----
+        footer = QtWidgets.QWidget()
+        footer.setFixedHeight(22)
+        footer.setStyleSheet("background: transparent;")
+        ft = QtWidgets.QHBoxLayout(footer)
+        ft.setContentsMargins(12, 0, 12, 4)
+        ft.setSpacing(6)
+
+        self._face_lbl = QtWidgets.QLabel("")
+        self._face_lbl.setStyleSheet(
+            "color: {0}; font-size: 11px; font-weight: 600;".format(_FG_MAIN)
+        )
+        ft.addWidget(self._face_lbl)
+        ft.addStretch()
+
+        self._hint_lbl = QtWidgets.QLabel(_FOOTER_TEXT[QUEUED])
+        self._hint_lbl.setStyleSheet(
+            "color: {0}; font-size: 10px;".format(_FG_DIM)
+        )
+        ft.addWidget(self._hint_lbl)
+
+        root.addWidget(footer)
+
+        # ---- Error label (overlays the footer when shown) ----
         self._err_label = QtWidgets.QLabel("")
         self._err_label.setWordWrap(True)
         self._err_label.setVisible(False)
+        self._err_label.setAlignment(QtCore.Qt.AlignCenter)
         self._err_label.setStyleSheet(
-            "color: {0}; font-size: 10px; padding: 4px;".format(_FG_ERR)
+            "color: {0}; font-size: 10px; padding: 2px 8px;".format(_FG_ERR)
         )
         root.addWidget(self._err_label)
+
+        # ---- Thin progress bar at the very bottom ----
+        self._progress = _ThinProgressBar(self)
+        root.addWidget(self._progress)
 
     # ------------------------------------------------------------------
     # Public API
@@ -640,15 +734,41 @@ class PluginPanel(QtWidgets.QFrame):
 
     _PLACEHOLDERS = {
         QUEUED:  u"等待生成",
-        RUNNING: u"生成中…",
+        RUNNING: u"处理中",
         DONE:    u"无网格数据",
         FAILED:  u"生成失败",
     }
 
     def set_status(self, status):
-        self._badge.set_status(status)
-        placeholder = self._PLACEHOLDERS.get(status, u"等待生成")
-        self._viewer.set_placeholder(placeholder)
+        import time as _time
+        self._status = status
+        # Badge shown whenever this panel is the active preview, regardless
+        # of status — RUNNING + selected is a legitimate state when the user
+        # selects the panel mid-generation.
+        self._badge.setVisible(self._selected)
+        self._viewer.set_placeholder(self._PLACEHOLDERS.get(status, u"等待生成"))
+
+        if status == RUNNING:
+            self._gen_start_ms = _time.time()
+            self._pulse_value = 0
+            self._progress.setVisible(True)
+            self._pulse_timer.start()
+        else:
+            self._pulse_timer.stop()
+
+        if status == DONE:
+            self._progress.setVisible(False)
+            if self._gen_start_ms is not None:
+                self._gen_seconds = _time.time() - self._gen_start_ms
+                self._gen_start_ms = None
+        elif status == FAILED:
+            self._progress.setVisible(False)
+            self._gen_start_ms = None
+        elif status == QUEUED:
+            self._progress.setVisible(False)
+            self._gen_seconds = None
+
+        self._refresh_footer()
 
     def load_fbx(self, fbx_path):
         """Load an FBX file into the 3-D viewer."""
@@ -656,29 +776,76 @@ class PluginPanel(QtWidgets.QFrame):
         if pos is None:
             self._err_label.setText(u"FBX 加载失败: {0}".format(fbx_path))
             self._err_label.setVisible(True)
+            self._face_count = 0
         else:
             self._err_label.setVisible(False)
             self._viewer.load_mesh(pos, nrm, faces, None)
+            self._face_count = len(faces) if faces else 0
+        self._refresh_footer()
 
     def set_error(self, msg):
-        self._badge.set_status(FAILED)
+        self._status = FAILED
+        self._pulse_timer.stop()
+        self._progress.setVisible(False)
         self._err_label.setText(msg)
         self._err_label.setVisible(True)
         self._viewer.clear_mesh()
+        self._face_count = 0
+        self._refresh_footer()
 
     def set_selected(self, selected):
         self._selected = selected
+        self._badge.setVisible(selected)
         self._apply_border(selected)
 
     def reset(self):
         """Reset panel to empty queued state."""
         self._viewer.clear_mesh()
         self._err_label.setVisible(False)
+        self._face_count = 0
+        self._gen_seconds = None
+        self._gen_start_ms = None
+        self._pulse_timer.stop()
+        self._progress.setVisible(False)
+        self._status = QUEUED
+        self._refresh_footer()
 
     # ------------------------------------------------------------------
-    # Mouse: single-click anywhere -> clicked
-    #        double-click anywhere -> confirmed
+    # Footer rendering
     # ------------------------------------------------------------------
+
+    def _refresh_footer(self):
+        # Left side: face-count badge — only meaningful when DONE
+        if self._status == DONE and self._face_count > 0:
+            self._face_lbl.setText(u"{0} △".format(_fmt_count(self._face_count)))
+        else:
+            self._face_lbl.setText(u"")
+
+        # Right side: hint text varies by status
+        if self._status == DONE:
+            if self._gen_seconds is not None and self._gen_seconds >= 0.05:
+                hint = u"双击应用 · {0:.1f}s".format(self._gen_seconds)
+            else:
+                hint = _FOOTER_TEXT[DONE]
+            color = _FG_DIM
+        elif self._status == RUNNING:
+            hint = _FOOTER_TEXT[RUNNING]
+            color = _ACCENT
+        elif self._status == FAILED:
+            hint = _FOOTER_TEXT[FAILED]
+            color = _FG_ERR
+        else:
+            hint = _FOOTER_TEXT[QUEUED]
+            color = _FG_FAINT
+        self._hint_lbl.setText(hint)
+        self._hint_lbl.setStyleSheet(
+            "color: {0}; font-size: 10px;".format(color)
+        )
+
+    def _on_pulse(self):
+        """Drive an indeterminate left-to-right shimmer while RUNNING."""
+        self._pulse_value = (self._pulse_value + 4) % 100
+        self._progress.set_value(self._pulse_value)
 
     # ------------------------------------------------------------------
     # Event filter: forward clicks/double-clicks on MeshViewer to panel
@@ -701,13 +868,18 @@ class PluginPanel(QtWidgets.QFrame):
     # ------------------------------------------------------------------
 
     def _apply_border(self, selected):
-        color = _ACCENT if selected else _SEP
+        if selected:
+            border = _BORDER_HOT
+            bg     = _BG_SOFT
+            border_w = 2
+        else:
+            border = _BORDER
+            bg     = _BG
+            border_w = 1
         self.setStyleSheet(
-            "PluginPanel {{ border: 2px solid {c}; border-radius: 5px;"
-            " background: {bg}; }}".format(c=color, bg=_BG)
+            "PluginPanel {{ border: {w}px solid {c}; border-radius: 6px;"
+            " background: {bg}; }}".format(w=border_w, c=border, bg=bg)
         )
 
     def sizeHint(self):
-        # Use PANEL_MIN_W as the reliable width; actual viewer width
-        # may not be initialized until first paint.
         return QtCore.QSize(PANEL_MIN_W, PANEL_HEIGHT)

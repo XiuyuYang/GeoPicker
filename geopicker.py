@@ -51,6 +51,13 @@ def launch():
         allowedArea="right",
     )
 
+    # Set widthProperty to 'free' so the panel resizes freely with the
+    # Maya splitter and does not lock to a "preferred" remembered width.
+    # Without this, widening the panel records a preferred width that Maya
+    # then enforces, preventing the user from narrowing the panel again.
+    if cmds.workspaceControl(control_name, exists=True):
+        cmds.workspaceControl(control_name, edit=True, widthProperty="free")
+
 
 def close():
     """Close and destroy the GeoPicker dock panel."""

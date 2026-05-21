@@ -63,6 +63,10 @@ def generate_simplified(source_node, work_dir, options=None):
     safe_name = u"".join(c if c.isalnum() or c in u"_-" else u"_" for c in short)
     fbx_path = os.path.join(work_dir, u"{0}_polyreduce.fbx".format(safe_name))
 
+    # Snapshot user selection so cmds.select / duplicate / polyReduce /
+    # cmds.file(exportSelected=True) don't clobber it.
+    saved_sel = cmds.ls(selection=True, long=True) or []
+
     temp_node = None
     try:
         # ---- Duplicate ----
@@ -112,6 +116,15 @@ def generate_simplified(source_node, work_dir, options=None):
                 cmds.delete(temp_node)
             except Exception:
                 pass
+        # ---- Restore the user's selection ----
+        try:
+            existing = [n for n in saved_sel if cmds.objExists(n)]
+            if existing:
+                cmds.select(existing, replace=True, noExpand=True)
+            else:
+                cmds.select(clear=True)
+        except Exception:
+            pass
 
 
 def cleanup(work_dir):

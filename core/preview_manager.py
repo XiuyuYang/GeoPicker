@@ -27,6 +27,13 @@ class PreviewManager(object):
         self._ref_root    = None   # root transform brought in by the reference
         self._prev_path   = None   # fbx path currently loaded
         self._ns          = None   # namespace used for the reference
+        # Original mesh that has been hidden by the active preview, with a
+        # snapshot of its visibility-related attributes so we can restore
+        # them on clear() — even when the .visibility plug was locked or
+        # connected to an animation curve.
+        self._hidden_src      = None
+        self._hidden_vis_was  = None  # original .visibility value
+        self._hidden_lock_was = None  # whether .visibility was locked
 
     # ------------------------------------------------------------------
     # Public API
@@ -40,12 +47,25 @@ class PreviewManager(object):
         Args:
             fbx_path    (str): Absolute path to the FBX file.
             source_node (str): Long name of the original Maya transform.
+
+        The user's Maya selection is preserved across this call — neither
+        cmds.file(reference=True) nor cmds.file(removeReference=True) are
+        allowed to leak through.
         """
+        # Snapshot user selection up-front so reference load / removal cannot
+        # leak selection changes to the user.
+        saved_sel = cmds.ls(selection=True, long=True) or []
+        try:
+            self._preview_internal(fbx_path, source_node)
+        finally:
+            self._restore_selection(saved_sel)
+
+    def _preview_internal(self, fbx_path, source_node):
         # If same file already previewing → just make sure it's visible
         if self._prev_path == fbx_path and self._ref_root and cmds.objExists(self._ref_root):
             return
 
-        self.clear()
+        self._clear_internal()
 
         if not os.path.isfile(fbx_path):
             cmds.warning("[GeoPicker] Preview: FBX not found: {0}".format(fbx_path))
@@ -112,8 +132,12 @@ class PreviewManager(object):
         # ---- Make non-selectable ----
         self._set_selectable(ref_root, False)
 
-        # ---- Hide original temporarily (optional visual clarity) ----
-        # We deliberately keep original visible so artist can compare.
+        # ---- Hide the high-poly source so only the preview is visible ----
+        # The artist asked for the source to disappear while previewing so
+        # the comparison is between the FBX low-poly and the empty space
+        # left by the original.  The visibility flag is restored verbatim
+        # in clear().
+        self._hide_source(source_node)
 
         # ---- Parent into a dedicated group for easy cleanup ----
         preview_grp = self._ensure_preview_group()
@@ -132,12 +156,21 @@ class PreviewManager(object):
         self._ns        = ns
 
     def clear(self):
-        """Remove only the preview reference created by this PreviewManager.
+        """Remove the preview reference created by this PreviewManager.
 
-        Does NOT remove other references to the same FBX that may have been
-        created by previous PreviewManager instances (e.g. across tool
-        reloads).  Those are the caller's responsibility to clean up.
+        User selection is preserved — see preview()'s docstring.
         """
+        saved_sel = cmds.ls(selection=True, long=True) or []
+        try:
+            self._clear_internal()
+        finally:
+            self._restore_selection(saved_sel)
+
+    def _clear_internal(self):
+        # Always restore the source visibility, even if no reference was
+        # actually loaded — protects against partially-failed previews.
+        self._restore_source_visibility()
+
         if self._prev_path is None and self._ref_root is None and self._ns is None:
             return
 
@@ -202,6 +235,64 @@ class PreviewManager(object):
     # Internal helpers
     # ------------------------------------------------------------------
 
+    def _hide_source(self, source_node):
+        """Hide source_node, recording its prior visibility / lock state."""
+        if not source_node or not cmds.objExists(source_node):
+            return
+        attr = "{0}.visibility".format(source_node)
+        try:
+            self._hidden_lock_was = bool(cmds.getAttr(attr, lock=True))
+            self._hidden_vis_was  = bool(cmds.getAttr(attr))
+            if self._hidden_lock_was:
+                cmds.setAttr(attr, lock=False)
+            cmds.setAttr(attr, False)
+            if self._hidden_lock_was:
+                cmds.setAttr(attr, lock=True)
+            self._hidden_src = source_node
+        except Exception as e:
+            cmds.warning(
+                "[GeoPicker] Preview: could not hide source {0}: {1}".format(
+                    source_node, e
+                )
+            )
+
+    def _restore_source_visibility(self):
+        """Reverse _hide_source — put the original mesh's visibility back."""
+        if not self._hidden_src:
+            return
+        attr = "{0}.visibility".format(self._hidden_src)
+        try:
+            if cmds.objExists(self._hidden_src):
+                if self._hidden_lock_was:
+                    cmds.setAttr(attr, lock=False)
+                if self._hidden_vis_was is not None:
+                    cmds.setAttr(attr, bool(self._hidden_vis_was))
+                if self._hidden_lock_was:
+                    cmds.setAttr(attr, lock=True)
+        except Exception:
+            pass
+        finally:
+            self._hidden_src      = None
+            self._hidden_vis_was  = None
+            self._hidden_lock_was = None
+
+    @staticmethod
+    def _restore_selection(saved_sel):
+        """Re-select exactly the saved nodes (filtered to ones that still exist).
+
+        We never select a fallback — if the user's original selection is gone,
+        we clear instead of picking something else.  This is what makes the
+        tool stop "hijacking" the user's selection.
+        """
+        try:
+            existing = [n for n in saved_sel if cmds.objExists(n)]
+            if existing:
+                cmds.select(existing, replace=True, noExpand=True)
+            else:
+                cmds.select(clear=True)
+        except Exception:
+            pass
+
     def _unique_namespace(self, base):
         """Return a namespace string guaranteed not to already exist."""
         ns = base
@@ -216,10 +307,9 @@ class PreviewManager(object):
         if not cmds.objExists(_PREVIEW_GROUP):
             grp = cmds.group(empty=True, name=_PREVIEW_GROUP, world=True)
             cmds.setAttr("{0}.visibility".format(grp), True)
-            # Keep it out of default render layer selections
             try:
                 cmds.setAttr("{0}.overrideEnabled".format(grp), 1)
-                cmds.setAttr("{0}.overrideDisplayType".format(grp), 2)  # reference
+                cmds.setAttr("{0}.overrideDisplayType".format(grp), 2)
             except Exception:
                 pass
         return _PREVIEW_GROUP
@@ -237,8 +327,9 @@ class PreviewManager(object):
     @staticmethod
     def _apply_cyan_shader(root):
         """
-        Apply a plain cyan Lambert material to all meshes under root.
-        Creates _GeoPickerPreviewShader if it doesn't exist yet.
+        Apply a uniform sky-blue Lambert material to every mesh under root.
+        Creates the shared _GeoPickerPreviewShader on first use; reuses it
+        for every preview so all low-poly previews look identical.
         """
         shader_name = "_GeoPickerPreviewShader"
         sg_name     = "_GeoPickerPreviewSG"
@@ -249,9 +340,20 @@ class PreviewManager(object):
                                empty=True, name=sg_name)
             cmds.connectAttr("{0}.outColor".format(shader),
                              "{0}.surfaceShader".format(sg), force=True)
-            cmds.setAttr("{0}.color".format(shader), 0.0, 1.0, 1.0, type="double3")
-            cmds.setAttr("{0}.transparency".format(shader), 0.5, 0.5, 0.5, type="double3")
+            cmds.setAttr("{0}.color".format(shader),
+                         0.30, 0.62, 0.95, type="double3")
+            cmds.setAttr("{0}.transparency".format(shader),
+                         0.0, 0.0, 0.0, type="double3")
+            cmds.setAttr("{0}.ambientColor".format(shader),
+                         0.18, 0.32, 0.50, type="double3")
         else:
+            try:
+                cmds.setAttr("{0}.color".format(shader_name),
+                             0.30, 0.62, 0.95, type="double3")
+                cmds.setAttr("{0}.transparency".format(shader_name),
+                             0.0, 0.0, 0.0, type="double3")
+            except Exception:
+                pass
             sg = sg_name
 
         # Collect all meshes under root (including root itself)

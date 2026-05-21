@@ -12,7 +12,7 @@ from ui.flow_layout  import FlowLayout
 from ui.plugin_panel import PluginPanel
 from core.lod_manager import QUEUED, RUNNING, DONE, FAILED
 
-_BG = "#2b2b2b"
+_BG = "transparent"   # let Maya's native panel colour show through
 
 
 class LodView(QtWidgets.QScrollArea):
@@ -28,13 +28,13 @@ class LodView(QtWidgets.QScrollArea):
         super(LodView, self).__init__(parent)
         self.setWidgetResizable(True)
         self.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
-        self.setStyleSheet(
-            "QScrollArea {{ border: none; background: {0}; }}".format(_BG)
-        )
+        # No background — defer to Maya's native palette.
+        self.setStyleSheet("QScrollArea { border: none; background: transparent; }")
+        self.viewport().setStyleSheet("background: transparent;")
 
         self._container = QtWidgets.QWidget()
-        self._container.setStyleSheet("background: {0};".format(_BG))
-        self._flow = FlowLayout(h_spacing=8, v_spacing=8)
+        self._container.setStyleSheet("background: transparent;")
+        self._flow = FlowLayout(h_spacing=12, v_spacing=12)
         self._container.setLayout(self._flow)
         self.setWidget(self._container)
 
@@ -72,11 +72,18 @@ class LodView(QtWidgets.QScrollArea):
 
         self._container.adjustSize()
 
-    def reset_all(self):
-        """Reset every panel to QUEUED state (before a new generation)."""
+    def reset_all(self, clear_selection=True):
+        """Reset every panel to QUEUED state.
+
+        clear_selection: when False, leaves each panel's PREVIEW highlight
+        untouched.  Callers that just want to refresh status/mesh content
+        (e.g. selection-change cache redraw) pass False so the user's
+        active preview pick is not silently dropped.
+        """
         for panel in self._panels.values():
             panel.set_status(QUEUED)
-            panel.set_selected(False)
+            if clear_selection:
+                panel.set_selected(False)
             panel.reset()
 
     # ------------------------------------------------------------------

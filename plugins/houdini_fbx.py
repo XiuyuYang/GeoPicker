@@ -81,7 +81,10 @@ def _maya_to_obj(source_node, out_obj):
     """
     Duplicate source_node, export as OBJ, delete the duplicate.
     OBJ is the only format Houdini's file SOP can read reliably.
+
+    The user's Maya selection is preserved across this call.
     """
+    saved_sel = cmds.ls(selection=True, long=True) or []
     try:
         # Ensure the OBJ export plugin is loaded
         if not cmds.pluginInfo("objExport", query=True, loaded=True):
@@ -103,10 +106,23 @@ def _maya_to_obj(source_node, out_obj):
     except Exception as e:
         cmds.warning("[GeoPicker] Houdini: OBJ export failed: %s" % e)
         return False
+    finally:
+        try:
+            existing = [n for n in saved_sel if cmds.objExists(n)]
+            if existing:
+                cmds.select(existing, replace=True, noExpand=True)
+            else:
+                cmds.select(clear=True)
+        except Exception:
+            pass
 
 
 def _obj_to_fbx(obj_path, out_fbx):
-    """Import OBJ into Maya, export selected geometry as FBX, then clean up."""
+    """Import OBJ into Maya, export selected geometry as FBX, then clean up.
+
+    The user's Maya selection is preserved across this call.
+    """
+    saved_sel = cmds.ls(selection=True, long=True) or []
     try:
         if not cmds.pluginInfo("fbxmaya", query=True, loaded=True):
             cmds.loadPlugin("fbxmaya")
@@ -132,6 +148,15 @@ def _obj_to_fbx(obj_path, out_fbx):
     except Exception as e:
         cmds.warning("[GeoPicker] OBJ->FBX failed: %s" % e)
         return False
+    finally:
+        try:
+            existing = [n for n in saved_sel if cmds.objExists(n)]
+            if existing:
+                cmds.select(existing, replace=True, noExpand=True)
+            else:
+                cmds.select(clear=True)
+        except Exception:
+            pass
 
 
 # ---------------------------------------------------------------------------
