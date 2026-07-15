@@ -30,6 +30,19 @@ def _cmds():
 
 class ReplaceManager(object):
 
+    def __init__(self, preview_mgr=None):
+        # Prefer the dock's PreviewManager so hidden-source tracking is shared.
+        self._preview_mgr = preview_mgr
+
+    def set_preview_manager(self, preview_mgr):
+        self._preview_mgr = preview_mgr
+
+    def _pm(self):
+        if self._preview_mgr is not None:
+            return self._preview_mgr
+        from core.preview_manager import PreviewManager
+        return PreviewManager()
+
     def replace(self, fbx_path, source_node):
         if not os.path.isfile(fbx_path):
             _cmds().warning(
@@ -40,11 +53,11 @@ class ReplaceManager(object):
         if not _cmds().objExists(source_node):
             short = source_node.split("|")[-1]
             alts = _cmds().ls(short, long=True) or []
-            if alts:
+            if len(alts) == 1:
                 source_node = alts[0]
             else:
                 _cmds().warning(
-                    "[GeoPicker] Replace: source node gone: {0}".format(
+                    "[GeoPicker] Replace: source node gone or ambiguous: {0}".format(
                         source_node
                     )
                 )
@@ -52,28 +65,58 @@ class ReplaceManager(object):
 
         saved_sel = _cmds().ls(selection=True, long=True) or []
         short_name = source_node.split("|")[-1]
-        new_name   = short_name + _NEW_SUFFIX
+        # If the source already ends with _new (artist naming), keep that name
+        # for the replacement instead of producing foo_new_new.
+        if short_name.endswith(_NEW_SUFFIX):
+            new_name = short_name
+        else:
+            new_name = short_name + _NEW_SUFFIX
         orig_parent = self._get_parent(source_node)
+        pm = self._pm()
 
         _cmds().undoInfo(
             openChunk=True, chunkName="GeoPicker_Replace_{0}".format(short_name)
         )
         try:
-            new_root = self._try_take_live_preview(fbx_path)
+            new_root = None
+            try:
+                new_root = pm.take_preview_mesh_for_replace(fbx_path)
+            except Exception as e:
+                _cmds().warning(
+                    "[GeoPicker] Replace: take preview failed: {0}".format(e)
+                )
+                new_root = None
+
             if not new_root:
-                self._unload_preview_slot()
+                # Restore source visibility before discarding the preview slot.
+                try:
+                    pm._restore_source_visibility()
+                except Exception:
+                    pass
+                try:
+                    pm.remove_preview_after_replace()
+                except Exception:
+                    pass
                 new_root = self._import_fbx_root(fbx_path)
 
             if not new_root:
                 _cmds().warning(
                     "[GeoPicker] Replace: no root found in imported FBX."
                 )
+                try:
+                    pm._restore_source_visibility()
+                except Exception:
+                    pass
+                self._restore_selection_after_replace(saved_sel, source_node, None)
                 return None
 
             final_node = self._finalize_replacement(
                 new_root, source_node, new_name, orig_parent
             )
-            self._remove_preview_after_replace()
+            try:
+                pm.remove_preview_after_replace()
+            except Exception:
+                pass
             self._restore_selection_after_replace(
                 saved_sel, source_node, final_node
             )
@@ -81,6 +124,10 @@ class ReplaceManager(object):
 
         except Exception as e:
             _cmds().warning("[GeoPicker] Replace error: {0}".format(e))
+            try:
+                pm._restore_source_visibility()
+            except Exception:
+                pass
             self._restore_selection_after_replace(saved_sel, source_node, None)
             return None
 
@@ -97,34 +144,6 @@ class ReplaceManager(object):
             if _cmds().objExists(name) and _cmds().nodeType(name) == "reference":
                 return name
         return None
-
-    @staticmethod
-    def _try_take_live_preview(fbx_path):
-        """Duplicate the visible preview mesh (same FBX) for permanent replace."""
-        try:
-            from core.preview_manager import PreviewManager
-            return PreviewManager().take_preview_mesh_for_replace(fbx_path)
-        except Exception as e:
-            _cmds().warning(
-                "[GeoPicker] Replace: take preview failed: {0}".format(e)
-            )
-            return None
-
-    @staticmethod
-    def _unload_preview_slot():
-        try:
-            from core.preview_manager import PreviewManager
-            PreviewManager().remove_preview_after_replace()
-        except Exception:
-            pass
-
-    @staticmethod
-    def _remove_preview_after_replace():
-        try:
-            from core.preview_manager import PreviewManager
-            PreviewManager().remove_preview_after_replace()
-        except Exception:
-            pass
 
     @staticmethod
     def _restore_selection_after_replace(saved_sel, source_node, final_node):

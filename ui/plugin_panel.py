@@ -330,6 +330,8 @@ class MeshViewer(QtWidgets.QWidget):
 
         # Mouse drag
         self._last_pos = None
+        self._press_pos = None
+        self._did_drag = False
 
         self.setFocusPolicy(QtCore.Qt.StrongFocus)
 
@@ -522,6 +524,8 @@ class MeshViewer(QtWidgets.QWidget):
     def mousePressEvent(self, event):
         if event.button() == QtCore.Qt.LeftButton:
             self._last_pos = event.pos()
+            self._press_pos = event.pos()
+            self._did_drag = False
         event.accept()
 
     def mouseMoveEvent(self, event):
@@ -530,6 +534,11 @@ class MeshViewer(QtWidgets.QWidget):
             return
         dx = event.x() - self._last_pos.x()
         dy = event.y() - self._last_pos.y()
+        if self._press_pos is not None:
+            tdx = event.x() - self._press_pos.x()
+            tdy = event.y() - self._press_pos.y()
+            if abs(tdx) + abs(tdy) > 4:
+                self._did_drag = True
         # Negate both so drag direction matches intuitive "grab-and-rotate":
         # drag right  -> model turns right (yaw decreases)
         # drag down   -> model tilts down  (pitch decreases)
@@ -859,15 +868,29 @@ class PluginPanel(QtWidgets.QFrame):
         if obj is self._viewer:
             et = event.type()
             if et == QtCore.QEvent.MouseButtonDblClick:
-                self._skip_click_after_dbl = True
-                self.confirmed.emit(self._plugin_id)
+                if event.button() == QtCore.Qt.LeftButton:
+                    self._skip_click_after_dbl = True
+                    self.confirmed.emit(self._plugin_id)
                 return True
             if et == QtCore.QEvent.MouseButtonRelease:
+                if event.button() != QtCore.Qt.LeftButton:
+                    return False
                 if self._skip_click_after_dbl:
                     self._skip_click_after_dbl = False
                     return True
+                # Orbit drag should not trigger preview.
+                if getattr(self._viewer, "_did_drag", False):
+                    self._viewer._did_drag = False
+                    return False
                 self.clicked.emit(self._plugin_id)
         return super(PluginPanel, self).eventFilter(obj, event)
+
+    def mouseReleaseEvent(self, event):
+        # Title/footer dblclick sets skip; clear it on any panel release so the
+        # next viewer click is not swallowed.
+        if self._skip_click_after_dbl:
+            self._skip_click_after_dbl = False
+        super(PluginPanel, self).mouseReleaseEvent(event)
 
     def mouseDoubleClickEvent(self, event):
         # Footer / title bar double-click (viewer uses eventFilter above).

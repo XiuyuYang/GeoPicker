@@ -77,10 +77,22 @@ def _handle(conn):
                 break
         code = buf.decode("utf-8").strip()
 
-        import io
-        capture = io.StringIO()
+        import sys
+        if sys.version_info[0] < 3:
+            try:
+                from cStringIO import StringIO as _CaptureIO
+            except ImportError:
+                from StringIO import StringIO as _CaptureIO
+        else:
+            from io import StringIO as _CaptureIO
+        capture = _CaptureIO()
         result, error = _run_on_main_thread(code, capture)
         logs = capture.getvalue()
+        if not isinstance(logs, type(u"")):
+            try:
+                logs = logs.decode("utf-8", "replace")
+            except Exception:
+                logs = unicode(logs) if sys.version_info[0] < 3 else str(logs)  # noqa: F821
 
         resp = {"result": result, "logs": logs}
         if error:

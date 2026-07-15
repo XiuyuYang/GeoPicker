@@ -340,6 +340,9 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self._last_replace_node = None
         self._confirm_busy = False
         self._block_preview_click = False
+        # After last-item replace finishes, ignore further panel preview clicks
+        # (stray Qt Release / accidental click must not reload |_GeoPicker_Preview).
+        self._queue_finished = False
 
         # Global simplification percentage (applied to all plugins)
         self._percentage     = 10.0
@@ -410,7 +413,7 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
 
         # ==============================================================
         # Header strip — rounded card containing model name, mesh stats,
-        # and the action buttons (生成 / 清缓存 / settings).
+        # Header: selection status + action buttons (生成 / 清理).
         # ==============================================================
         header_card = QtWidgets.QFrame()
         header_card.setObjectName("HeaderCard")
@@ -458,13 +461,15 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self._generate_btn.clicked.connect(self._on_generate)
         hdr.addWidget(self._generate_btn)
 
-        # 清缓存 (subtle)
-        self._clear_cache_btn = QtWidgets.QPushButton(u"清缓存")
-        self._clear_cache_btn.setFixedHeight(28)
-        self._clear_cache_btn.setFixedWidth(60)
-        self._clear_cache_btn.setCursor(QtCore.Qt.PointingHandCursor)
-        self._clear_cache_btn.setToolTip(u"删除所有已生成的 FBX 缓存文件")
-        self._clear_cache_btn.setStyleSheet(
+        # 清理: cache + Originals group + plugin temps
+        self._cleanup_btn = QtWidgets.QPushButton(u"清理")
+        self._cleanup_btn.setFixedHeight(28)
+        self._cleanup_btn.setFixedWidth(52)
+        self._cleanup_btn.setCursor(QtCore.Qt.PointingHandCursor)
+        self._cleanup_btn.setToolTip(
+            u"清除 FBX 缓存、_GeoPicker_Originals，以及插件产生的临时文件"
+        )
+        self._cleanup_btn.setStyleSheet(
             "QPushButton {{"
             "  background:{bg}; color:{fg}; border:1px solid {bd};"
             "  border-radius:4px; font-size:11px;"
@@ -473,24 +478,8 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
                 bg=_BG_BTN, bh=_BG_BTN_HOVER, fg=_FG_MAIN, bd=_SEP
             )
         )
-        self._clear_cache_btn.clicked.connect(self._on_clear_cache)
-        hdr.addWidget(self._clear_cache_btn)
-
-        # Settings cog (decorative for now)
-        self._settings_btn = QtWidgets.QPushButton(u"⚙")
-        self._settings_btn.setFixedSize(28, 28)
-        self._settings_btn.setCursor(QtCore.Qt.PointingHandCursor)
-        self._settings_btn.setToolTip(u"插件设置")
-        self._settings_btn.setStyleSheet(
-            "QPushButton {{"
-            "  background:{bg}; color:{fg}; border:1px solid {bd};"
-            "  border-radius:4px; font-size:13px;"
-            "}}"
-            "QPushButton:hover {{ background:{bh}; }}".format(
-                bg=_BG_BTN, bh=_BG_BTN_HOVER, fg=_FG_DIM, bd=_SEP
-            )
-        )
-        hdr.addWidget(self._settings_btn)
+        self._cleanup_btn.clicked.connect(self._on_cleanup)
+        hdr.addWidget(self._cleanup_btn)
 
         root.addWidget(header_card)
 
@@ -631,7 +620,7 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
 
         try:
             from core.replace_manager import ReplaceManager
-            self._replace_mgr = ReplaceManager()
+            self._replace_mgr = ReplaceManager(self._preview_mgr)
         except Exception as e:
             cmds.warning("[GeoPicker] ReplaceManager init error: {0}".format(e))
 
@@ -674,18 +663,21 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         # Guard against "Internal C++ object already deleted" when the dock
         # is in the process of being closed but a deferred scriptJob fires.
         try:
+            # Snapshot before overwrite — old/new compare needs the previous list.
+            old_batch = list(self._batch_list or [])
             self._batch_list = batch_list
 
             # _current_idx tracks position in _batch_list for fallback display.
             # When _gen_batch is active, _gen_batch_pos is the authoritative
             # processing position — don't let the watcher touch it.
             if not self._gen_batch:
-                old_nodes = set(b["long_name"] for b in (self._batch_list or []))
+                old_nodes = set(b["long_name"] for b in old_batch)
                 new_nodes = set(b["long_name"] for b in batch_list)
                 if old_nodes != new_nodes:
                     self._current_idx = 0
                     self._gen_batch = []
                     self._gen_batch_pos = 0
+                    self._queue_finished = False
                 else:
                     if 0 <= self._current_idx < len(batch_list):
                         pass  # idx still valid
@@ -1078,11 +1070,15 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
                 except Exception:
                     pass
             if nodes:
+                pick = self._last_replace_node
+                if not pick or not cmds.objExists(pick):
+                    pick = nodes[-1]
                 try:
-                    cmds.select(nodes[-1], replace=True, noExpand=True)
+                    cmds.select(pick, replace=True, noExpand=True)
                 except Exception:
                     pass
             self._last_replace_node = None
+            self._queue_finished = True
         finally:
             self._suppress_watcher = _prev
 
@@ -1154,6 +1150,7 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         # patched in-place after a replacement.
         self._gen_batch     = [dict(b) for b in self._batch_list]
         self._gen_batch_pos = 0
+        self._queue_finished = False
 
         # Reset UI
         self._lod_view.reset_all()
@@ -1267,7 +1264,13 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
 
     def _on_panel_clicked(self, plugin_id):
         """Single click: load FBX preview into Maya main viewport (cyan, non-selectable)."""
-        if self._block_preview_click or self._confirm_busy:
+        if self._block_preview_click or self._confirm_busy or self._queue_finished:
+            try:
+                # Unhighlight only — do not clear Maya selection (finish may
+                # have selected the final *_new mesh).
+                self._lod_view.clear_panel_highlight()
+            except Exception:
+                pass
             return
         self._flush_pending_queue_nav()
         if self._preview_mgr is None:
@@ -1320,7 +1323,7 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
 
     def _on_panel_confirmed(self, plugin_id):
         """Double click: replace original mesh with chosen LOD, advance queue."""
-        if self._confirm_busy:
+        if self._confirm_busy or self._queue_finished:
             return
         if self._replace_mgr is None:
             cmds.warning(u"[GeoPicker] ReplaceManager 未初始化")
@@ -1337,7 +1340,17 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             return
 
         short = source_node.split("|")[-1]
-        if short.endswith("_new"):
+        # Only skip replace when THIS session already replaced that node.
+        # Do NOT key off the "_new" name alone — artists' originals may
+        # already end with "_new", and those must still go through replace().
+        already_replaced = (
+            source_node in self._replaced_nodes
+            or any(
+                source_node == n or source_node.endswith("|" + n.split("|")[-1])
+                for n in self._replaced_nodes
+            )
+        )
+        if already_replaced:
             self._last_replace_node = source_node
             self._block_preview_click = True
             self._suppress_watcher = True
@@ -1359,6 +1372,7 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self._block_preview_click = True
         self._suppress_watcher = True
         is_last = self._is_last_queue_item()
+        hold_busy_for_deferred = False
         try:
             self._status_label.set_info(u"替换中: {0}…".format(short))
             try:
@@ -1376,8 +1390,31 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             if self._preview_mgr is not None:
                 self._preview_mgr.purge_preview_slot()
 
+            # Keep the replaced mesh selected so the viewport shows wireframe
+            # (preview cyan is gone; without selection it looks like "no change").
+            try:
+                if cmds.objExists(new_node):
+                    from core.replace_manager import ReplaceManager
+                    ReplaceManager._ensure_node_visible(new_node)
+                    cmds.select(new_node, replace=True, noExpand=True)
+            except Exception:
+                pass
+
+            face_info = u""
+            try:
+                shapes = cmds.listRelatives(
+                    new_node, shapes=True, type="mesh", fullPath=True
+                ) or []
+                fc = 0
+                for s in shapes:
+                    fc += int(cmds.polyEvaluate(s, face=True) or 0)
+                if fc:
+                    face_info = u" ({0} 面)".format(fc)
+            except Exception:
+                pass
+
             self._status_label.set_ok(
-                u"已替换为 {0}".format(new_node.split("|")[-1])
+                u"已替换为 {0}{1}".format(new_node.split("|")[-1], face_info)
             )
 
             self._replaced_nodes.add(new_node)
@@ -1392,11 +1429,17 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
                         break
 
             if is_last:
+                # Lock immediately so stray dblclick/click cannot re-enter before
+                # deferred finish runs.
+                self._queue_finished = True
+                hold_busy_for_deferred = True
+
                 def _deferred_last_finish():
                     try:
                         self._finish_batch_queue()
                         self._status_label.set_ok(u"所有模型已处理完毕")
                     finally:
+                        self._confirm_busy = False
                         self._block_preview_click = False
                         self._deferred_restore_and_release()
 
@@ -1405,9 +1448,16 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             else:
                 self._advance_queue()
                 self._block_preview_click = False
+                # Advance refreshes panels; re-select replaced mesh for wireframe.
+                try:
+                    if new_node and cmds.objExists(new_node):
+                        cmds.select(new_node, replace=True, noExpand=True)
+                except Exception:
+                    pass
 
         finally:
-            self._confirm_busy = False
+            if not hold_busy_for_deferred:
+                self._confirm_busy = False
             if self._suppress_watcher and not self._suppress_by_deferred:
                 self._suppress_watcher = False
             if not self._suppress_by_deferred:
@@ -1499,7 +1549,10 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             if next_pos < len(self._gen_batch):
                 self._suppress_watcher = True
                 try:
-                    self._lod_view.set_panel_selected(None)
+                    # Unhighlight cards only — do not clear Maya selection.
+                    # After replace we want the new *_new mesh to stay selected
+                    # so the viewport keeps showing wireframe.
+                    self._lod_view.clear_panel_highlight()
                     self._gen_batch_pos = next_pos
                     self._refresh_header()
                     self._show_current_results()
@@ -1520,7 +1573,8 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             if next_idx < len(self._batch_list):
                 self._suppress_watcher = True
                 try:
-                    self._lod_view.set_panel_selected(None)
+                    # Unhighlight cards only — keep Maya selection for feedback.
+                    self._lod_view.clear_panel_highlight()
                     self._current_idx = next_idx
                     self._refresh_header()
                     self._show_from_cache()
@@ -1578,14 +1632,84 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         except RuntimeError:
             pass
 
-    def _on_clear_cache(self):
-        """Clear all cached FBX files and reset the panel display."""
-        self._cache_mgr.clear()
-        self._lod_view.reset_all()
+    def _on_cleanup(self):
+        """
+        Full cleanup:
+          - unload preview slot
+          - delete |_GeoPicker_Originals (and children)
+          - clear FBX disk cache + plugin temp files in work_dir
+          - reset panels / queue UI state
+        Does not delete permanent *_new replacement meshes.
+        """
+        _prev = self._suppress_watcher
+        self._suppress_watcher = True
         try:
-            self._status_label.set_dim(u"缓存已清除")
-        except RuntimeError:
-            pass
+            # Preview reference / DAG
+            if self._preview_mgr is not None:
+                try:
+                    self._preview_mgr.clear()
+                except Exception:
+                    pass
+
+            # Hidden originals group from replace
+            for name in ("|_GeoPicker_Originals", "_GeoPicker_Originals"):
+                if not cmds.objExists(name):
+                    continue
+                try:
+                    cmds.delete(name)
+                except Exception as e:
+                    cmds.warning(
+                        u"[GeoPicker] 清理 Originals 失败: {0}".format(e)
+                    )
+
+            # Disk cache index + cached FBX paths
+            try:
+                self._cache_mgr.clear()
+            except Exception:
+                pass
+
+            # Per-plugin cleanup hooks (polyreduce / houdini temps)
+            for p in self._plugins:
+                module = p.get("module")
+                if module and hasattr(module, "cleanup"):
+                    try:
+                        module.cleanup(self._work_dir)
+                    except Exception:
+                        pass
+
+            # Sweep entire work_dir (FBX, OBJ, MTL, py, json, …)
+            try:
+                if os.path.isdir(self._work_dir):
+                    for fname in os.listdir(self._work_dir):
+                        fpath = os.path.join(self._work_dir, fname)
+                        if not os.path.isfile(fpath):
+                            continue
+                        try:
+                            os.remove(fpath)
+                        except Exception:
+                            pass
+            except Exception:
+                pass
+
+            # Reset queue / UI so we don't point at deleted cache
+            self._gen_batch = []
+            self._gen_batch_pos = 0
+            self._queue_finished = False
+            self._last_replace_node = None
+            self._replaced_nodes = set()
+            self._gen_cancelled = True
+            self._gen_task_queue = []
+            self._lod_view.reset_all()
+            try:
+                self._progress_strip.clear()
+            except Exception:
+                pass
+            try:
+                self._status_label.set_dim(u"已清理（缓存 / Originals / 临时文件）")
+            except RuntimeError:
+                pass
+        finally:
+            self._suppress_watcher = _prev
 
     @staticmethod
     def _nav_button(text):

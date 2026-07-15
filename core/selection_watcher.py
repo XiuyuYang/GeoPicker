@@ -143,6 +143,16 @@ class SelectionWatcher(object):
         if node.split("|")[-1] == "_GeoPicker_Preview":
             return
 
+        # Is this node a mesh shape? Promote to its transform.
+        try:
+            if cmds.nodeType(node) == "mesh":
+                parents = cmds.listRelatives(node, parent=True, fullPath=True) or []
+                if parents:
+                    self._collect_meshes_dag_order(parents[0], seen, result)
+                return
+        except Exception:
+            pass
+
         # Is this node a visible mesh transform?
         shapes = cmds.listRelatives(
             node, shapes=True, type="mesh", fullPath=True

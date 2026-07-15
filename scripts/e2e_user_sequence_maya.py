@@ -24,7 +24,7 @@ import maya.cmds as cmds
 SCENE = u"C:/Users/45556/OneDrive/\u6587\u6863/maya/projects/default/scenes/ReduceScene.mb"
 WORK = os.path.join(tempfile.gettempdir(), "GeoPicker_e2e_user")
 POLY = "maya_polyreduce"
-BUILD_EXPECT = "2026-05-21-preview-wireframe"
+BUILD_EXPECT = "2026-05-21-cleanup-btn"
 
 
 def outliner_state():
@@ -106,14 +106,24 @@ else:
 
     # --- Item 1: preview then double-click replace ---
     dock._gen_batch_pos = 0
+    cmds.select(sel, replace=True)
+    dock._lod_view.set_panel_selected(None)
+    results.append(
+        step(
+            3,
+            "no_panel_clears_selection",
+            lambda s: len(cmds.ls(selection=True) or []) == 0,
+        )
+    )
     dock._on_panel_clicked(POLY)
+    drain_deferred(20)
     fbx1 = dock._fbx_for_current(POLY)
     sel_has_preview = "_GeoPicker_Preview" in (
         (cmds.ls(selection=True, long=True) or [""])[0]
     )
     results.append(
         step(
-            3,
+            4,
             "item1_after_preview",
             lambda s: bool(s["refs"])
             and bool(s["preview"])
@@ -121,9 +131,10 @@ else:
         )
     )
     dock._on_panel_confirmed(POLY)
+    drain_deferred(40)
     results.append(
         step(
-            4,
+            5,
             "item1_after_replace",
             lambda s: not s["refs"]
             and not s["preview"]
@@ -137,9 +148,10 @@ else:
         # --- Item 2 (last): preview then double-click ---
         dock._gen_batch_pos = 1
         dock._on_panel_clicked(POLY)
+        drain_deferred(20)
         results.append(
             step(
-                5,
+                6,
                 "item2_after_preview",
                 lambda s: bool(s["refs"]) and bool(s["preview"]),
             )
@@ -151,7 +163,7 @@ else:
         drain_deferred()
         results.append(
             step(
-                6,
+                7,
                 "item2_after_confirm_no_repreview",
                 lambda s: not s["refs"]
                 and not s["preview"]

@@ -55,15 +55,21 @@ class CacheManager(object):
         return self._get_by_short_name(short, plugin_id)
 
     def _get_by_short_name(self, short_name, plugin_id):
-        """Match cache entries by exact Outliner short name only."""
+        """Match cache entries by exact Outliner short name only.
+
+        Ambiguous short names (multiple long paths) return None — never guess.
+        """
         if not short_name:
             return None
+        hits = []
         for key, plugins in self._cache.items():
             if key.split("|")[-1] != short_name:
                 continue
             path = plugins.get(plugin_id)
             if path and os.path.isfile(path):
-                return path
+                hits.append(path)
+        if len(hits) == 1:
+            return hits[0]
         return None
 
     def has_node(self, node_long_name):

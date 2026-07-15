@@ -50,8 +50,10 @@ def freeze_root_at_source_world(root, source_node):
             scale=True,
             jointOrient=True,
         )
-    except Exception:
-        pass
+    except Exception as e:
+        cmds.warning(
+            "[GeoPicker] freeze_root_at_source_world failed: {0}".format(e)
+        )
     return root
 
 
@@ -72,10 +74,51 @@ def flatten_preview_export_root(root, name=None):
             root = cmds.parent(root, world=True)[0]
     except Exception:
         pass
+
+    # Bake child local TRS into vertices before collapsing shapes onto root.
+    for child in (
+        cmds.listRelatives(root, allDescendents=True, type="transform", fullPath=True)
+        or []
+    ):
+        if not cmds.objExists(child):
+            continue
+        try:
+            cmds.makeIdentity(
+                child,
+                apply=True,
+                translate=True,
+                rotate=True,
+                scale=True,
+                jointOrient=True,
+            )
+        except Exception:
+            pass
+
+    # Avoid rename collision with an in-scene preview root.
+    if cmds.objExists(name) or cmds.objExists("|" + name):
+        try:
+            existing = cmds.ls("|" + name, long=True) or cmds.ls(name, long=True) or []
+            for ex in existing:
+                if ex == root or not cmds.objExists(ex):
+                    continue
+                # Only delete non-referenced export leftovers, never live refs.
+                try:
+                    if cmds.referenceQuery(ex, isNodeReferenced=True):
+                        continue
+                except Exception:
+                    pass
+                try:
+                    cmds.delete(ex)
+                except Exception:
+                    pass
+        except Exception:
+            pass
     try:
         root = cmds.rename(root, name)
-    except Exception:
-        pass
+    except Exception as e:
+        cmds.warning(
+            "[GeoPicker] flatten: rename to {0} failed: {1}".format(name, e)
+        )
 
     mesh_shapes = (
         cmds.listRelatives(
@@ -90,9 +133,13 @@ def flatten_preview_export_root(root, name=None):
         if not cmds.objExists(shape):
             continue
         try:
-            cmds.parent(shape, root, relative=True, shape=True)
+            # Keep world position (do NOT use relative=True).
+            cmds.parent(shape, root, shape=True, absolute=True)
         except Exception:
-            pass
+            try:
+                cmds.parent(shape, root, shape=True)
+            except Exception:
+                pass
 
     for child in (
         cmds.listRelatives(root, children=True, type="transform", fullPath=True)

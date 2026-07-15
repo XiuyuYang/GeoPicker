@@ -97,10 +97,30 @@ class PreviewManager(object):
         new_root = dup[0]
         leaf = new_root.split("|")[-1].split(":")[-1]
         if PreviewManager._is_preview_transform_name(leaf):
-            try:
-                new_root = _cmds().rename(new_root, "GeoPickerReplaceMesh")
-            except Exception:
-                pass
+            renamed = None
+            for candidate in (
+                "GeoPickerReplaceMesh",
+                "GeoPickerReplaceMesh_tmp",
+                "GeoPickerReplaceMesh_{0}".format(int(os.getpid()) % 100000),
+            ):
+                try:
+                    renamed = _cmds().rename(new_root, candidate)
+                    break
+                except Exception:
+                    continue
+            if not renamed:
+                try:
+                    _cmds().delete(new_root)
+                except Exception:
+                    pass
+                _cmds().warning(
+                    "[GeoPicker] Replace: could not rename duplicated preview"
+                )
+                return None
+            new_root = renamed
+        # Source was hidden for preview; keep it hidden for replace finalize.
+        # Tracking is cleared so remove_preview does not restore visibility early.
+        self.discard_hidden_source_tracking()
         self.remove_preview_after_replace()
         return new_root
 
@@ -410,6 +430,7 @@ class PreviewManager(object):
             except Exception:
                 pass
         self._ref_root = None
+        self._ref_node = None
         self._prev_path = None
         self._prev_source = None
 

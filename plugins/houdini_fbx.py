@@ -111,6 +111,7 @@ def _maya_to_obj(source_node, out_obj):
     The user's Maya selection is preserved across this call.
     """
     saved_sel = cmds.ls(selection=True, long=True) or []
+    temp = None
     try:
         # Ensure the OBJ export plugin is loaded
         if not cmds.pluginInfo("objExport", query=True, loaded=True):
@@ -128,13 +129,16 @@ def _maya_to_obj(source_node, out_obj):
             preserveReferences=False,
             options="groups=1;ptgroups=1;materials=0;smoothing=1;normals=1",
         )
-        if cmds.objExists(temp):
-            cmds.delete(temp)
         return os.path.isfile(out_obj)
     except Exception as e:
         cmds.warning("[GeoPicker] Houdini: OBJ export failed: %s" % e)
         return False
     finally:
+        if temp and cmds.objExists(temp):
+            try:
+                cmds.delete(temp)
+            except Exception:
+                pass
         try:
             existing = [n for n in saved_sel if cmds.objExists(n)]
             if existing:
@@ -273,6 +277,25 @@ def generate_simplified(source_node, work_dir, options=None):
         options = {}
     pct  = float(options.get("percentage", DEFAULT_PCT))
 
+    # Align with maya_polyreduce: decode work_dir and ensure it exists.
+    try:
+        text_type = unicode  # noqa: F821
+    except NameError:
+        text_type = str
+    if work_dir is not None and not isinstance(work_dir, text_type):
+        import sys
+        enc = sys.getfilesystemencoding() or "utf-8"
+        try:
+            work_dir = work_dir.decode(enc, "replace")
+        except Exception:
+            work_dir = text_type(work_dir)
+    if work_dir and not os.path.isdir(work_dir):
+        try:
+            os.makedirs(work_dir)
+        except Exception as e:
+            cmds.warning("[GeoPicker] Houdini: cannot create work_dir: %s" % e)
+            return None
+
     short = source_node.split("|")[-1]
     safe  = u"".join(c if c.isalnum() or c in u"_-" else u"_"
                      for c in short)
@@ -291,7 +314,8 @@ def generate_simplified(source_node, work_dir, options=None):
     hip = _hipnc_path()
     script = _make_hython_script(hip, in_obj, obj_out, pct)
     try:
-        with open(tmp_py, "w") as f:
+        import codecs
+        with codecs.open(tmp_py, "w", encoding="utf-8") as f:
             f.write(script)
     except Exception as e:
         cmds.warning("[GeoPicker] Houdini: could not write temp script: %s" % e)

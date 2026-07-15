@@ -35,9 +35,18 @@ class GenerationTask(object):
             fbx_path = generate_fn(self.source_node, self.work_dir, self.options)
             if not fbx_path:
                 raise RuntimeError(u"插件未返回任何路径")
-            # Use unicode() to safely handle paths with non-ASCII characters
-            if isinstance(fbx_path, bytes):
-                fbx_path = fbx_path.decode("utf-8", errors="replace")
+            # Py2 maya paths are often str (mbcs); Py3 uses str (unicode).
+            try:
+                text_type = unicode  # noqa: F821  (Py2)
+            except NameError:
+                text_type = str
+            if not isinstance(fbx_path, text_type):
+                import sys
+                enc = sys.getfilesystemencoding() or "utf-8"
+                try:
+                    fbx_path = fbx_path.decode(enc, "replace")
+                except Exception:
+                    fbx_path = text_type(fbx_path)
             elif not isinstance(fbx_path, str):
                 fbx_path = unicode(fbx_path)
             if not os.path.isfile(fbx_path):

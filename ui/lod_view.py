@@ -107,6 +107,11 @@ class LodView(QtWidgets.QScrollArea):
         if plugin_id is None:
             self._clear_maya_selection()
 
+    def clear_panel_highlight(self):
+        """Unhighlight plugin cards without touching Maya selection."""
+        for panel in self._panels.values():
+            panel.set_selected(False)
+
     @staticmethod
     def _clear_maya_selection():
         """No plugin card selected — keep Maya selection empty."""
