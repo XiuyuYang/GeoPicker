@@ -2,91 +2,69 @@
 """
 GeoPicker Plugin: Maya PolyReduce
 ===================================
-Simplifies a mesh using Maya's built-in polyReduce node,
-then exports the result as an FBX file.
+Runs inside mayapy (runner=mayapy). Receives an already-imported source mesh,
+applies polyReduce, exports FBX.
 """
 
 import os
 import maya.cmds as cmds
 
+from geopicker import flatten_preview_export_root, freeze_root_at_source_world
+from geopicker import as_text_path, ensure_dir, restore_maya_selection, safe_node_filename
+
 PLUGIN_META = {
     "id":      "maya_polyreduce",
     "name":    "Maya PolyReduce",
-    "version": "1.0",
+    "version": "1.1",
     "author":  "GeoPicker",
+    "runner":  "mayapy",
 }
-
-
-def is_available():
-    return True
 
 
 def generate_simplified(source_node, work_dir, options=None):
     """
     Duplicate source_node, apply polyReduce, export FBX, clean up.
 
-    Args:
-        source_node (str): Long name of the Maya transform node.
-        work_dir    (str): Directory to write the FBX.
-        options     (dict): Optional.
-            percentage (float): Target face percentage, default 50.0.
-
-    Returns:
-        str: Absolute path of the output FBX file.
+    Called inside mayapy after the framework imported the source FBX.
     """
     if options is None:
         options = {}
     pct = float(options.get("percentage", 50.0))
+    # Prefer framework stem: mayapy imports a flattened _GeoPicker_Preview root,
+    # so safe_node_filename(source_node) alone would collide across meshes.
+    stem = options.get("_output_stem") or safe_node_filename(source_node)
 
-    # ---- Ensure FBX plugin is loaded ----
     if not cmds.pluginInfo("fbxmaya", query=True, loaded=True):
         cmds.loadPlugin("fbxmaya")
 
-    # ---- Suppress FBX export/import UI dialogs ----
     try:
         import maya.mel as _mel
         _mel.eval("FBXExportShowUI -v false;")
     except Exception:
         pass
 
-    # ---- Ensure work dir exists ----
-    # Convert to unicode using filesystem encoding (handles Chinese Windows paths)
-    if isinstance(work_dir, bytes):
-        import sys as _sys
-        work_dir = work_dir.decode(_sys.getfilesystemencoding() or "mbcs")
-    if not os.path.isdir(work_dir):
-        os.makedirs(work_dir)
+    work_dir = ensure_dir(as_text_path(work_dir))
+    fbx_path = os.path.join(
+        work_dir, u"{0}_polyreduce.fbx".format(stem)
+    )
 
-    # Strip to short name for safe file naming
-    short = source_node.split(u"|")[-1]
-    # Remove characters unsafe for filenames
-    safe_name = u"".join(c if c.isalnum() or c in u"_-" else u"_" for c in short)
-    fbx_path = os.path.join(work_dir, u"{0}_polyreduce.fbx".format(safe_name))
-
-    # Snapshot user selection so cmds.select / duplicate / polyReduce /
-    # cmds.file(exportSelected=True) don't clobber it.
     saved_sel = cmds.ls(selection=True, long=True) or []
 
     temp_node = None
     try:
-        # ---- Duplicate ----
         dupes = cmds.duplicate(source_node, returnRootsOnly=True, renameChildren=True)
         if not dupes:
             raise RuntimeError("cmds.duplicate returned nothing for: {0}".format(source_node))
         temp_node = dupes[0]
 
-        from core.export_utils import freeze_root_at_source_world
         temp_node = freeze_root_at_source_world(temp_node, source_node)
 
         shapes = cmds.listRelatives(temp_node, shapes=True, type="mesh", fullPath=True) or []
         if not shapes:
             raise RuntimeError("Duplicate has no mesh shapes: {0}".format(temp_node))
 
-        # ---- Apply polyReduce ----
         cmds.select(temp_node, replace=True)
-        # polyReduce percentage = "remove X% of faces", so to let
-        # the user slider mean "keep X% of faces" (larger = more faces),
-        # we invert: remove (100 - pct)%.
+        # Slider = keep % faces; polyReduce percentage = remove %.
         cmds.polyReduce(
             temp_node,
             percentage=100.0 - pct,
@@ -95,10 +73,8 @@ def generate_simplified(source_node, work_dir, options=None):
             triangulate=False,
         )
 
-        from core.export_utils import flatten_preview_export_root
         temp_node = flatten_preview_export_root(temp_node)
 
-        # ---- Export as FBX ----
         cmds.select(temp_node, replace=True)
         cmds.file(
             fbx_path,
@@ -114,21 +90,12 @@ def generate_simplified(source_node, work_dir, options=None):
         return fbx_path
 
     finally:
-        # ---- Always clean up the temporary duplicate ----
         if temp_node and cmds.objExists(temp_node):
             try:
                 cmds.delete(temp_node)
             except Exception:
                 pass
-        # ---- Restore the user's selection ----
-        try:
-            existing = [n for n in saved_sel if cmds.objExists(n)]
-            if existing:
-                cmds.select(existing, replace=True, noExpand=True)
-            else:
-                cmds.select(clear=True)
-        except Exception:
-            pass
+        restore_maya_selection(saved_sel)
 
 
 def cleanup(work_dir):

@@ -1,4 +1,1262 @@
 # -*- coding: utf-8 -*-
+"""GeoPicker UI — dock, panels, theme (single module)."""
+from __future__ import print_function
+
+
+# ======================================================================
+# ui/theme.py
+# ======================================================================
+
+"""Shared UI colours for dock + plugin panels."""
+
+BG_HEADER = "rgba(0,0,0,40)"
+BG_FIELD = "rgba(0,0,0,55)"
+BG_BTN = "rgba(255,255,255,12)"
+BG_BTN_HOVER = "rgba(255,255,255,24)"
+BG_PANEL = "rgba(0,0,0,40)"
+BG_PANEL_HOT = "rgba(59,138,255,30)"
+FG_MAIN = "#dcdcdc"
+FG_DIM = "#9aa0a8"
+FG_FAINT = "#6b7079"
+FG_WARN = "#e0a262"
+FG_OK = "#7bcf99"
+FG_ERR = "#e06b6b"
+ACCENT = "#3b8aff"
+ACCENT_HOVER = "#4f96ff"
+SEP = "rgba(255,255,255,20)"
+
+CHIP_QUEUED = "rgba(255,255,255,40)"
+CHIP_CURRENT = ACCENT
+CHIP_DONE = "#5fa372"
+CHIP_FAILED = "#c45656"
+CHIP_PENDING = "rgba(255,255,255,40)"
+
+VIEWER_BG = "#2a2d33"
+BORDER = "rgba(255,255,255,18)"
+BORDER_HOT = ACCENT
+
+
+def fmt_count(n):
+    """Format integer with thousands separator (Py2/Py3 compatible)."""
+    try:
+        return u"{0:,}".format(int(n))
+    except Exception:
+        return u"{0}".format(n)
+
+
+
+# dock colour aliases (former ui.theme import)
+_BG_HEADER = BG_HEADER
+_BG_FIELD = BG_FIELD
+_BG_BTN = BG_BTN
+_BG_BTN_HOVER = BG_BTN_HOVER
+_FG_MAIN = FG_MAIN
+_FG_DIM = FG_DIM
+_FG_FAINT = FG_FAINT
+_FG_WARN = FG_WARN
+_FG_OK = FG_OK
+_FG_ERR = FG_ERR
+_ACCENT = ACCENT
+_ACCENT_HOVER = ACCENT_HOVER
+_SEP = SEP
+_CHIP_CURRENT = CHIP_CURRENT
+_CHIP_DONE = CHIP_DONE
+_CHIP_FAILED = CHIP_FAILED
+_CHIP_PENDING = CHIP_PENDING
+_fmt_count = fmt_count
+
+# status constants from lod_manager (same process via geopicker)
+from geopicker import QUEUED, RUNNING, DONE, FAILED, CacheManager
+
+# ======================================================================
+# ui/flow_layout.py
+# ======================================================================
+
+"""
+FlowLayout
+===========
+Arranges child widgets left-to-right, wrapping to the next row
+when the available horizontal space is exhausted. Items in each row
+expand horizontally to fill remaining width.
+"""
+
+from PySide2 import QtCore, QtWidgets
+
+
+class FlowLayout(QtWidgets.QLayout):
+    """
+    Drop-in replacement for QHBoxLayout that wraps children.
+
+    Usage:
+        layout = FlowLayout(h_spacing=6, v_spacing=6)
+        layout.addWidget(widget_a)
+        layout.addWidget(widget_b)
+        container.setLayout(layout)
+    """
+
+    def __init__(self, parent=None, h_spacing=6, v_spacing=6):
+        super(FlowLayout, self).__init__(parent)
+        self._h_spacing = h_spacing
+        self._v_spacing = v_spacing
+        self._items = []
+        self.setContentsMargins(4, 4, 4, 4)
+
+    # ------------------------------------------------------------------
+    # QLayout interface
+    # ------------------------------------------------------------------
+
+    def addItem(self, item):
+        self._items.append(item)
+
+    def count(self):
+        return len(self._items)
+
+    def itemAt(self, index):
+        if 0 <= index < len(self._items):
+            return self._items[index]
+        return None
+
+    def takeAt(self, index):
+        if 0 <= index < len(self._items):
+            return self._items.pop(index)
+        return None
+
+    def expandingDirections(self):
+        return QtCore.Qt.Orientations(QtCore.Qt.Horizontal | QtCore.Qt.Vertical)
+
+    def hasHeightForWidth(self):
+        return True
+
+    def heightForWidth(self, width):
+        rows = self._group_rows(width)
+        total = 0
+        for row in rows:
+            rh = 0
+            for item in row:
+                rh = max(rh, item.sizeHint().height())
+            total += rh + self._v_spacing
+        if total:
+            total -= self._v_spacing
+        m = self.contentsMargins()
+        return total + m.top() + m.bottom()
+
+    def setGeometry(self, rect):
+        super(FlowLayout, self).setGeometry(rect)
+        self._do_layout(rect)
+
+    def sizeHint(self):
+        return self.minimumSize()
+
+    def minimumSize(self):
+        size = QtCore.QSize()
+        for item in self._items:
+            size = size.expandedTo(item.minimumSize())
+        m = self.contentsMargins()
+        size += QtCore.QSize(m.left() + m.right(), m.top() + m.bottom())
+        return size
+
+    # ------------------------------------------------------------------
+    # Layout logic
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _min_width(item):
+        return max(item.minimumSize().width(), item.sizeHint().width())
+
+    def _group_rows(self, avail_w):
+        """Split items into rows based on available width.
+        Returns list of lists of items."""
+        rows = []
+        cur_row = []
+        cur_w = 0
+        m = self.contentsMargins()
+        usable = avail_w - m.left() - m.right()
+
+        for item in self._items:
+            w = self._min_width(item)
+            needed = w + self._h_spacing if cur_row else w
+            if cur_w + needed > usable and cur_row:
+                rows.append(cur_row)
+                cur_row = [item]
+                cur_w = w
+            else:
+                cur_row.append(item)
+                cur_w += needed
+
+        if cur_row:
+            rows.append(cur_row)
+        return rows
+
+    def _do_layout(self, rect):
+        m = self.contentsMargins()
+        left = rect.x() + m.left()
+        top  = rect.y() + m.top()
+        avail_w = rect.width() - m.left() - m.right()
+
+        rows = self._group_rows(rect.width())
+        y = top
+        for row in rows:
+            max_h = 0
+            min_ws = []
+            for item in row:
+                w = self._min_width(item)
+                h = item.sizeHint().height()
+                min_ws.append(w)
+                max_h = max(max_h, h)
+
+            total_min = sum(min_ws) + self._h_spacing * (len(row) - 1)
+            extra = max(0, avail_w - total_min)
+            extra_per = extra // len(row) if len(row) > 1 else 0
+            remainder = extra - extra_per * len(row)
+
+            px = left
+            for ri, item in enumerate(row):
+                w = min_ws[ri] + extra_per
+                if ri == len(row) - 1:
+                    w += remainder
+                item.setGeometry(QtCore.QRect(px, y, w, max_h))
+                px += w + self._h_spacing
+
+            y += max_h + self._v_spacing
+
+
+# ======================================================================
+# ui/plugin_panel.py
+# ======================================================================
+
+"""
+GeoPicker - Plugin Panel
+=========================
+Each plugin gets one PluginPanel widget containing:
+  - a title bar (plugin name + status badge)
+  - a MeshViewer (QPainter software renderer) for interactive 3D preview
+Single-click -> emits clicked signal (plugin_id)
+Double-click -> emits confirmed signal (plugin_id)
+
+MeshViewer uses pure-Python perspective projection + painter's algorithm.
+No OpenGL bindings required (works around broken PySide2 / Maya 2020 GL).
+
+Face topology is preserved: tris show as tris, quads as quads, N-gons as N-gons.
+Controls: left-drag to orbit, scroll wheel to zoom.
+"""
+
+import array
+import math
+
+from PySide2 import QtCore, QtGui, QtWidgets
+
+# theme aliases (symbols defined earlier in this module)
+_BG = BG_PANEL
+_BG_SOFT = BG_PANEL_HOT
+_FG_MAIN = FG_MAIN
+_FG_DIM = FG_DIM
+_FG_FAINT = FG_FAINT
+_FG_ERR = FG_ERR
+_ACCENT = ACCENT
+_BORDER = BORDER
+_BORDER_HOT = BORDER_HOT
+_fmt_count = fmt_count
+
+PANEL_HEIGHT = 230
+PANEL_MIN_W  = 230
+
+# Max faces rendered per frame (software renderer performance cap)
+_MAX_RENDER_FACES = 6000
+
+# Light direction (world space, will be normalised)
+_LIGHT = (0.6, 1.0, 0.8)
+
+
+# ======================================================================
+# Pure-Python 3-D math
+# ======================================================================
+
+def _normalize3(x, y, z):
+    l = math.sqrt(x * x + y * y + z * z)
+    if l < 1e-9:
+        return 0.0, 1.0, 0.0
+    return x / l, y / l, z / l
+
+
+def _cross3(ax, ay, az, bx, by, bz):
+    return (ay * bz - az * by,
+            az * bx - ax * bz,
+            ax * by - ay * bx)
+
+
+def _build_view_mat(yaw_deg, pitch_deg, dist):
+    """16-element row-major look-at matrix; camera orbits world origin."""
+    yr = math.radians(yaw_deg)
+    pr = math.radians(pitch_deg)
+    ex = dist * math.cos(pr) * math.sin(yr)
+    ey = dist * math.sin(pr)
+    ez = dist * math.cos(pr) * math.cos(yr)
+
+    # forward = normalize(center - eye) = normalize(-eye)
+    fx, fy, fz = _normalize3(-ex, -ey, -ez)
+
+    # right = normalize(cross(forward, world_up))
+    rx, ry, rz = _cross3(fx, fy, fz, 0.0, 1.0, 0.0)
+    rl = math.sqrt(rx * rx + ry * ry + rz * rz)
+    if rl < 1e-9:
+        rx, ry, rz = 1.0, 0.0, 0.0
+    else:
+        rx /= rl; ry /= rl; rz /= rl
+
+    # up = cross(right, forward)
+    ux, uy, uz = _cross3(rx, ry, rz, fx, fy, fz)
+
+    tx = -(rx * ex + ry * ey + rz * ez)
+    ty = -(ux * ex + uy * ey + uz * ez)
+    tz =   fx * ex + fy * ey + fz * ez    # dot(f, eye)
+
+    return [
+         rx,   ry,   rz,  tx,
+         ux,   uy,   uz,  ty,
+        -fx,  -fy,  -fz,  tz,
+        0.0,  0.0,  0.0, 1.0,
+    ]
+
+
+def _build_proj_mat(fov_deg, aspect, near, far):
+    """16-element row-major perspective projection matrix."""
+    f  = 1.0 / math.tan(math.radians(fov_deg) * 0.5)
+    nf = 1.0 / (near - far)
+    return [
+        f / aspect, 0.0, 0.0,                    0.0,
+        0.0,        f,   0.0,                    0.0,
+        0.0,        0.0, (far + near) * nf,      2.0 * far * near * nf,
+        0.0,        0.0, -1.0,                   0.0,
+    ]
+
+
+def _mat4_mul_vec(m, vx, vy, vz, vw=1.0):
+    """Multiply row-major 4x4 matrix by column vector."""
+    rx = m[0]  * vx + m[1]  * vy + m[2]  * vz + m[3]  * vw
+    ry = m[4]  * vx + m[5]  * vy + m[6]  * vz + m[7]  * vw
+    rz = m[8]  * vx + m[9]  * vy + m[10] * vz + m[11] * vw
+    rw = m[12] * vx + m[13] * vy + m[14] * vz + m[15] * vw
+    return rx, ry, rz, rw
+
+
+# ======================================================================
+# Mesh loading helper
+# ======================================================================
+
+def load_fbx_mesh(fbx_path):
+    """
+    Import an FBX into Maya temporarily, extract mesh data via OpenMaya 2,
+    then delete the imported nodes.
+
+    Returns:
+        (positions, None, face_polys, None)
+
+        positions  : array('f') -- flat [x0,y0,z0, x1,y1,z1, ...]
+        None       : normals unused (viewer uses Newell face normals)
+        face_polys : list of tuples of int --
+                     each tuple is the vertex indices for one face,
+                     preserving the original tri / quad / N-gon topology.
+        None       : placeholder (edge_idx not needed; wireframe comes
+                     from face outlines)
+
+    Returns (None, None, None, None) on failure.
+    """
+    import maya.cmds as _cmds
+    import maya.api.OpenMaya as _om
+
+    new_nodes = []
+    ns = ""
+    # Snapshot the user's current selection so we can restore it after the
+    # FBX import side-effects.  cmds.file(i=True) silently selects the imported
+    # nodes which would otherwise hijack the user's Maya selection.
+    saved_sel = _cmds.ls(selection=True, long=True) or []
+    try:
+        # ---- Pick a temporary namespace ----
+        ns_base = "_GPLoader"
+        ns = ns_base
+        counter = 0
+        while _cmds.namespace(exists=ns):
+            counter += 1
+            ns = "{0}{1}".format(ns_base, counter)
+
+        # ---- Import FBX ----
+        before = set(_cmds.ls(long=True))
+        _cmds.file(
+            fbx_path,
+            i=True,
+            type="FBX",
+            ignoreVersion=True,
+            mergeNamespacesOnClash=False,
+            namespace=ns,
+            returnNewNodes=True,
+        )
+        after = set(_cmds.ls(long=True))
+        new_nodes = list(after - before)
+
+        # ---- Collect mesh shapes ----
+        mesh_shapes = [
+            n for n in new_nodes
+            if _cmds.nodeType(n) == "mesh"
+            and not _cmds.getAttr("{0}.intermediateObject".format(n))
+        ]
+
+        if not mesh_shapes:
+            return None, None, None, None
+
+        all_pos   = []
+        all_faces = []   # list of tuples of global vertex indices
+        base      = 0
+
+        for shape in mesh_shapes:
+            try:
+                sel = _om.MSelectionList()
+                sel.add(shape)
+                dag = sel.getDagPath(0)
+                fn  = _om.MFnMesh(dag)
+
+                # World-space vertex positions
+                points = fn.getPoints(_om.MSpace.kWorld)
+                for p in points:
+                    all_pos.extend([p.x, p.y, p.z])
+
+                # ---- Preserve polygon topology (tri / quad / N-gon) ----
+                for fi in range(fn.numPolygons):
+                    verts = fn.getPolygonVertices(fi)
+                    if len(verts) >= 3:
+                        all_faces.append(
+                            tuple(base + int(v) for v in verts)
+                        )
+
+                base += fn.numVertices
+
+            except Exception as e:
+                _cmds.warning(
+                    "[GeoPicker] mesh extract error: {0}".format(repr(e))
+                )
+                continue
+
+        if not all_pos or not all_faces:
+            return None, None, None, None
+
+        positions = array.array('f', all_pos)
+
+        return positions, None, all_faces, None
+
+    except Exception as e:
+        try:
+            _cmds.warning(
+                "[GeoPicker] load_fbx_mesh error: {0}".format(repr(e))
+            )
+        except Exception:
+            pass
+        return None, None, None, None
+
+    finally:
+        if new_nodes:
+            existing = [n for n in new_nodes if _cmds.objExists(n)]
+            roots = [
+                n for n in existing
+                if _cmds.nodeType(n) == "transform"
+                and not _cmds.listRelatives(n, parent=True)
+            ]
+            if not roots:
+                roots = existing
+            for r in roots:
+                if _cmds.objExists(r):
+                    try:
+                        _cmds.delete(r)
+                    except Exception:
+                        pass
+        if ns and _cmds.namespace(exists=ns):
+            try:
+                _cmds.namespace(
+                    removeNamespace=ns, mergeNamespaceWithRoot=True
+                )
+            except Exception:
+                pass
+
+        # ---- Restore user selection ----
+        # cmds.file(i=True) and cmds.delete() both touch Maya's active
+        # selection.  Restore exactly what the user had before this call.
+        try:
+            existing = [n for n in saved_sel if _cmds.objExists(n)]
+            if existing:
+                _cmds.select(existing, replace=True, noExpand=True)
+            else:
+                # Original selection is gone — clear, don't pick something else.
+                _cmds.select(clear=True)
+        except Exception:
+            pass
+
+
+# ======================================================================
+# Software 3-D Viewer  (QPainter -- no OpenGL)
+# ======================================================================
+
+class MeshViewer(QtWidgets.QWidget):
+    """
+    Interactive mesh preview using QPainter software rendering.
+
+    Rendering pipeline
+    ------------------
+    1. Project all vertices with a look-at + perspective matrix (pure Python).
+    2. Per-face: Newell method face normal -> double-sided diffuse shading.
+    3. Painter's algorithm: sort faces back-to-front, draw filled + outline.
+       Face topology is preserved: tri/quad/N-gon drawn as-is.
+
+    Controls
+    --------
+    Left-drag  -> orbit (yaw / pitch)
+    Wheel      -> zoom in / out
+    """
+
+    def __init__(self, parent=None):
+        super(MeshViewer, self).__init__(parent)
+        # Viewer fills the area between title and footer (caller controls
+        # exact height); we just enforce a sane minimum.
+        self.setMinimumSize(PANEL_MIN_W - 8, 100)
+
+        # Mesh data
+        self._positions  = None   # array('f') flat x,y,z per vertex
+        self._face_polys = None   # list of tuples of int (variable length)
+        self._face_count = 0
+
+        # Bounding centre (for auto-centering in view)
+        self._cx = 0.0
+        self._cy = 0.0
+        self._cz = 0.0
+
+        # Camera
+        self._yaw    = 30.0
+        self._pitch  = 20.0
+        self._dist   = 3.0
+        self._radius = 1.0
+
+        # Placeholder text shown when no mesh is loaded
+        self._placeholder = u"Waiting"
+
+        # Mouse drag
+        self._last_pos = None
+        self._press_pos = None
+        self._did_drag = False
+
+        self.setFocusPolicy(QtCore.Qt.StrongFocus)
+
+    # ------------------------------------------------------------------
+    # Public API
+    # ------------------------------------------------------------------
+
+    def load_mesh(self, positions, normals=None, face_polys=None, edge_idx=None):
+        """
+        Store mesh arrays and refresh view.
+        normals    : accepted for API compatibility, not used
+                     (shading uses Newell face normals in paint).
+        face_polys : list of tuples of int (tri / quad / N-gon vertex indices).
+        edge_idx   : accepted for API compatibility, not used.
+        """
+        self._positions  = positions
+        self._face_polys = face_polys
+        self._face_count = len(face_polys) if face_polys else 0
+
+        if positions and len(positions) >= 3:
+            n_v = len(positions) // 3
+            xs = [positions[i * 3]     for i in range(n_v)]
+            ys = [positions[i * 3 + 1] for i in range(n_v)]
+            zs = [positions[i * 3 + 2] for i in range(n_v)]
+            self._cx = (max(xs) + min(xs)) * 0.5
+            self._cy = (max(ys) + min(ys)) * 0.5
+            self._cz = (max(zs) + min(zs)) * 0.5
+            self._radius = max(
+                max(xs) - self._cx,
+                max(ys) - self._cy,
+                max(zs) - self._cz,
+                0.01,
+            )
+            self._dist = self._radius * 3.5
+
+        self.update()
+
+    def clear_mesh(self):
+        self._face_count = 0
+        self.update()
+
+    def set_placeholder(self, text):
+        """Set the text shown when no mesh is loaded."""
+        self._placeholder = text
+        if self._face_count == 0:
+            self.update()
+
+    # ------------------------------------------------------------------
+    # Paint
+    # ------------------------------------------------------------------
+
+    def paintEvent(self, event):
+        painter = QtGui.QPainter(self)
+
+        w = self.width()
+        h = self.height()
+
+        # Background — solid neutral grey so the mesh always reads, regardless
+        # of the panel's translucent card tint underneath.
+        painter.fillRect(0, 0, w, h, QtGui.QColor(VIEWER_BG))
+
+        if self._face_count == 0 or self._positions is None:
+            painter.setPen(QtGui.QColor(_FG_FAINT))
+            font = QtGui.QFont()
+            font.setPointSize(9)
+            painter.setFont(font)
+            painter.drawText(self.rect(), QtCore.Qt.AlignCenter, self._placeholder)
+            painter.end()
+            return
+
+        # ---- Build transform matrices ----
+        view = _build_view_mat(self._yaw, self._pitch, self._dist)
+        proj = _build_proj_mat(45.0, float(w) / max(h, 1), 0.01, 1000.0)
+
+        pos   = self._positions
+        n_v   = len(pos) // 3
+        cx    = self._cx
+        cy    = self._cy
+        cz    = self._cz
+        half_w = w * 0.5
+        half_h = h * 0.5
+
+        # ---- Project all vertices to screen space ----
+        sx   = [0.0] * n_v
+        sy   = [0.0] * n_v
+        vz_a = [0.0] * n_v    # view-space Z for depth sort
+
+        for i in range(n_v):
+            wx = pos[i * 3]     - cx
+            wy = pos[i * 3 + 1] - cy
+            wz = pos[i * 3 + 2] - cz
+
+            vx, vy, vz, vw = _mat4_mul_vec(view, wx, wy, wz, 1.0)
+            vz_a[i] = vz
+
+            px, py, pz, pw = _mat4_mul_vec(proj, vx, vy, vz, vw)
+
+            if abs(pw) < 1e-9:
+                sx[i] = -99999.0
+                sy[i] = -99999.0
+                continue
+
+            sx[i] =  half_w + (px / pw) * half_w
+            sy[i] =  half_h - (py / pw) * half_h    # flip Y
+
+        # ---- Light direction (world space, normalised) ----
+        lx, ly, lz = _normalize3(_LIGHT[0], _LIGHT[1], _LIGHT[2])
+
+        # ---- Build face list with depth and shading ----
+        face_polys = self._face_polys
+        fc = self._face_count
+
+        # Sub-sample when too many faces
+        if fc > _MAX_RENDER_FACES:
+            step = int(math.ceil(float(fc) / _MAX_RENDER_FACES))
+        else:
+            step = 1
+
+        faces = []
+        fi = 0
+        while fi < fc:
+            verts = face_polys[fi]
+            nv    = len(verts)
+
+            # Average view-space Z (depth sort key)
+            avg_vz = sum(vz_a[v] for v in verts) / nv
+
+            # ---- Newell face normal (works for any planar polygon) ----
+            # nx = sum( (y_i - y_j) * (z_i + z_j) )
+            # ny = sum( (z_i - z_j) * (x_i + x_j) )
+            # nz = sum( (x_i - x_j) * (y_i + y_j) )
+            nnx = 0.0; nny = 0.0; nnz = 0.0
+            for k in range(nv):
+                v0 = verts[k]
+                v1 = verts[(k + 1) % nv]
+                x0 = pos[v0 * 3]     - cx;  y0 = pos[v0 * 3 + 1] - cy;  z0 = pos[v0 * 3 + 2] - cz
+                x1 = pos[v1 * 3]     - cx;  y1 = pos[v1 * 3 + 1] - cy;  z1 = pos[v1 * 3 + 2] - cz
+                nnx += (y0 - y1) * (z0 + z1)
+                nny += (z0 - z1) * (x0 + x1)
+                nnz += (x0 - x1) * (y0 + y1)
+
+            nnx, nny, nnz = _normalize3(nnx, nny, nnz)
+
+            # Double-sided diffuse + ambient
+            d_fwd = max(nnx * lx + nny * ly + nnz * lz, 0.0)
+            d_bck = max(-nnx * lx - nny * ly - nnz * lz, 0.0) * 0.4
+            intensity = 0.25 + 0.75 * max(d_fwd, d_bck)
+
+            faces.append((avg_vz, verts, intensity))
+            fi += step
+
+        # ---- Painter's algorithm: sort back -> front ----
+        # Camera looks down -Z; farthest faces have the most-negative vz.
+        # Ascending sort draws them first (back to front).
+        faces.sort(key=lambda q: q[0])
+
+        # ---- Draw ----
+        wire_pen = QtGui.QPen(QtGui.QColor(36, 36, 36))
+        wire_pen.setWidth(0)
+        no_pen   = QtCore.Qt.NoPen
+        no_brush = QtCore.Qt.NoBrush
+
+        # Cooler steel-blue tint reads well on Maya's grey viewport bg.
+        for avg_vz, verts, intensity in faces:
+            ir = int(120 * intensity)
+            ig = int(140 * intensity)
+            ib = int(170 * intensity)
+
+            pts = [QtCore.QPointF(sx[v], sy[v]) for v in verts]
+            poly = QtGui.QPolygonF(pts)
+
+            # Filled face
+            painter.setPen(no_pen)
+            painter.setBrush(QtGui.QColor(ir, ig, ib))
+            painter.drawPolygon(poly)
+
+            # Wireframe outline (same polygon, no fill)
+            painter.setPen(wire_pen)
+            painter.setBrush(no_brush)
+            painter.drawPolygon(poly)
+
+        # The face/vertex stats are now rendered in the panel footer
+        # rather than as an overlay, so the viewer stays clean.
+
+        painter.end()
+
+    # ------------------------------------------------------------------
+    # Mouse: orbit + zoom
+    # ------------------------------------------------------------------
+
+    def mousePressEvent(self, event):
+        if event.button() == QtCore.Qt.LeftButton:
+            self._last_pos = event.pos()
+            self._press_pos = event.pos()
+            self._did_drag = False
+        event.accept()
+
+    def mouseMoveEvent(self, event):
+        if self._last_pos is None:
+            event.ignore()
+            return
+        dx = event.x() - self._last_pos.x()
+        dy = event.y() - self._last_pos.y()
+        if self._press_pos is not None:
+            tdx = event.x() - self._press_pos.x()
+            tdy = event.y() - self._press_pos.y()
+            if abs(tdx) + abs(tdy) > 4:
+                self._did_drag = True
+        # Negate both so drag direction matches intuitive "grab-and-rotate":
+        # drag right  -> model turns right (yaw decreases)
+        # drag down   -> model tilts down  (pitch decreases)
+        self._yaw   = (self._yaw   - dx * 0.5) % 360.0
+        self._pitch = max(-89.0, min(89.0, self._pitch + dy * 0.5))
+        self._last_pos = event.pos()
+        self.update()
+        event.accept()
+
+    def mouseReleaseEvent(self, event):
+        self._last_pos = None
+        event.accept()
+
+    def wheelEvent(self, event):
+        delta = event.angleDelta().y()
+        factor = 0.88 if delta > 0 else 1.12
+        self._dist = max(self._radius * 0.5, self._dist * factor)
+        self.update()
+        event.accept()
+
+
+# ======================================================================
+# Plugin Panel (outer container)
+# ======================================================================
+
+# Maps task status -> (footer right text)
+_FOOTER_TEXT = {
+    QUEUED:  u"Queued",
+    RUNNING: u"Working",
+    DONE:    u"Double-click to apply",
+    FAILED:  u"Failed",
+}
+
+
+class _PreviewBadge(QtWidgets.QLabel):
+    """Small uppercase 'PREVIEW' chip pinned to the top-right of the panel.
+
+    Displayed only when the panel is currently the active preview.
+    """
+
+    def __init__(self, parent=None):
+        super(_PreviewBadge, self).__init__(u"PREVIEW", parent)
+        self.setStyleSheet(
+            "QLabel {{"
+            "  color: {fg}; background: rgba(59,138,255,40);"
+            "  border: 1px solid {fg}; border-radius: 2px;"
+            "  font-size: 9px; padding: 1px 5px;"
+            "  letter-spacing: 1px;"
+            "}}".format(fg=_ACCENT)
+        )
+        self.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents)
+        self.hide()
+
+
+class _ThinProgressBar(QtWidgets.QWidget):
+    """A 3px horizontal progress strip, used in the panel footer."""
+
+    def __init__(self, parent=None):
+        super(_ThinProgressBar, self).__init__(parent)
+        self._value = 0     # 0..100
+        self.setFixedHeight(3)
+        self.setVisible(False)
+
+    def set_value(self, v):
+        self._value = max(0, min(100, int(v)))
+        self.update()
+
+    def paintEvent(self, event):
+        p = QtGui.QPainter(self)
+        w = self.width(); h = self.height()
+        p.fillRect(0, 0, w, h, QtGui.QColor(35, 40, 49))
+        if self._value > 0:
+            fw = int(w * self._value / 100.0)
+            p.fillRect(0, 0, fw, h, QtGui.QColor(_ACCENT))
+        p.end()
+
+
+class PluginPanel(QtWidgets.QFrame):
+    """
+    One panel per plugin.
+    Emits clicked(plugin_id)   on single-click anywhere (incl. 3-D viewer),
+           confirmed(plugin_id) on double-click anywhere.
+    """
+
+    clicked   = QtCore.Signal(str)
+    confirmed = QtCore.Signal(str)
+
+    def __init__(self, plugin_id, plugin_name, plugin_version="", parent=None):
+        super(PluginPanel, self).__init__(parent)
+        self._plugin_id     = plugin_id
+        self._plugin_name   = plugin_name
+        self._selected      = False
+        self._status        = QUEUED
+        self._gen_seconds   = None    # last generation time, in seconds
+        self._face_count    = 0       # cached for footer display
+        self._gen_start_ms  = None    # epoch ms when RUNNING began (for elapsed time)
+
+        self.setMinimumWidth(PANEL_MIN_W)
+        self.setSizePolicy(
+            QtWidgets.QSizePolicy.Preferred,
+            QtWidgets.QSizePolicy.Fixed,
+        )
+        self.setFixedHeight(PANEL_HEIGHT)
+        self._build_ui(plugin_name, plugin_version)
+        self._viewer.installEventFilter(self)
+        self._apply_border(False)
+
+        # Internal pulse timer that drives the indeterminate "Working" bar
+        self._pulse_timer = QtCore.QTimer(self)
+        self._pulse_timer.setInterval(60)
+        self._pulse_timer.timeout.connect(self._on_pulse)
+        self._pulse_value = 0
+        # Qt sends an extra MouseButtonRelease after DblClick; ignore it so
+        # dock does not reload preview right after replace.
+        self._skip_click_after_dbl = False
+
+    # ------------------------------------------------------------------
+
+    def _build_ui(self, name, version):
+        root = QtWidgets.QVBoxLayout(self)
+        root.setContentsMargins(1, 1, 1, 1)   # leave room for the 1-px border
+        root.setSpacing(0)
+
+        # ---- Title bar ----
+        title_bar = QtWidgets.QWidget()
+        title_bar.setFixedHeight(28)
+        title_bar.setStyleSheet("background: transparent;")
+        tb_layout = QtWidgets.QHBoxLayout(title_bar)
+        tb_layout.setContentsMargins(12, 4, 10, 2)
+        tb_layout.setSpacing(6)
+
+        self._name_lbl = QtWidgets.QLabel(name)
+        self._name_lbl.setStyleSheet(
+            "color: {0}; font-size: 12px; font-weight: 500;".format(_FG_MAIN)
+        )
+        tb_layout.addWidget(self._name_lbl)
+        tb_layout.addStretch()
+
+        # PREVIEW badge — added to the title bar, hidden by default.
+        self._badge = _PreviewBadge(self)
+        tb_layout.addWidget(self._badge)
+
+        if version:
+            self._ver_lbl = QtWidgets.QLabel("v{0}".format(version))
+            self._ver_lbl.setStyleSheet(
+                "color: {0}; font-size: 10px;".format(_FG_FAINT)
+            )
+            self._ver_lbl.hide()    # version hidden — badge takes that slot
+            tb_layout.addWidget(self._ver_lbl)
+
+        root.addWidget(title_bar)
+
+        # ---- 3-D viewer ----
+        self._viewer = MeshViewer(self)
+        root.addWidget(self._viewer, 1)
+
+        # ---- Footer info bar ----
+        footer = QtWidgets.QWidget()
+        footer.setFixedHeight(22)
+        footer.setStyleSheet("background: transparent;")
+        ft = QtWidgets.QHBoxLayout(footer)
+        ft.setContentsMargins(12, 0, 12, 4)
+        ft.setSpacing(6)
+
+        self._face_lbl = QtWidgets.QLabel("")
+        self._face_lbl.setStyleSheet(
+            "color: {0}; font-size: 11px; font-weight: 600;".format(_FG_MAIN)
+        )
+        ft.addWidget(self._face_lbl)
+        ft.addStretch()
+
+        self._hint_lbl = QtWidgets.QLabel(_FOOTER_TEXT[QUEUED])
+        self._hint_lbl.setStyleSheet(
+            "color: {0}; font-size: 10px;".format(_FG_DIM)
+        )
+        ft.addWidget(self._hint_lbl)
+
+        root.addWidget(footer)
+
+        # ---- Error label (overlays the footer when shown) ----
+        self._err_label = QtWidgets.QLabel("")
+        self._err_label.setWordWrap(True)
+        self._err_label.setVisible(False)
+        self._err_label.setAlignment(QtCore.Qt.AlignCenter)
+        self._err_label.setStyleSheet(
+            "color: {0}; font-size: 10px; padding: 2px 8px;".format(_FG_ERR)
+        )
+        root.addWidget(self._err_label)
+
+        # ---- Thin progress bar at the very bottom ----
+        self._progress = _ThinProgressBar(self)
+        root.addWidget(self._progress)
+
+    # ------------------------------------------------------------------
+    # Public API
+    # ------------------------------------------------------------------
+
+    _PLACEHOLDERS = {
+        QUEUED:  u"Waiting",
+        RUNNING: u"Working…",
+        DONE:    u"No mesh data",
+        FAILED:  u"Failed",
+    }
+
+    def set_status(self, status):
+        import time as _time
+        self._status = status
+        # Badge shown whenever this panel is the active preview, regardless
+        # of status — RUNNING + selected is a legitimate state when the user
+        # selects the panel mid-generation.
+        self._badge.setVisible(self._selected)
+        self._viewer.set_placeholder(self._PLACEHOLDERS.get(status, u"Waiting"))
+
+        if status == RUNNING:
+            self._gen_start_ms = _time.time()
+            self._pulse_value = 0
+            self._progress.setVisible(True)
+            self._pulse_timer.start()
+        else:
+            self._pulse_timer.stop()
+
+        if status == DONE:
+            self._progress.setVisible(False)
+            if self._gen_start_ms is not None:
+                self._gen_seconds = _time.time() - self._gen_start_ms
+                self._gen_start_ms = None
+        elif status == FAILED:
+            self._progress.setVisible(False)
+            self._gen_start_ms = None
+        elif status == QUEUED:
+            self._progress.setVisible(False)
+            self._gen_seconds = None
+
+        self._refresh_footer()
+
+    def load_fbx(self, fbx_path):
+        """Load an FBX file into the 3-D viewer."""
+        pos, _nrm, faces, _ = load_fbx_mesh(fbx_path)
+        if pos is None:
+            self._err_label.setText(u"FBX load failed: {0}".format(fbx_path))
+            self._err_label.setVisible(True)
+            self._face_count = 0
+        else:
+            self._err_label.setVisible(False)
+            self._viewer.load_mesh(pos, face_polys=faces)
+            self._face_count = len(faces) if faces else 0
+        self._refresh_footer()
+
+    def set_error(self, msg):
+        self._status = FAILED
+        self._pulse_timer.stop()
+        self._progress.setVisible(False)
+        self._err_label.setText(msg)
+        self._err_label.setVisible(True)
+        self._viewer.clear_mesh()
+        self._face_count = 0
+        self._refresh_footer()
+
+    def set_selected(self, selected):
+        self._selected = selected
+        self._badge.setVisible(selected)
+        self._apply_border(selected)
+
+    def reset(self):
+        """Reset panel to empty queued state."""
+        self._viewer.clear_mesh()
+        self._err_label.setVisible(False)
+        self._face_count = 0
+        self._gen_seconds = None
+        self._gen_start_ms = None
+        self._pulse_timer.stop()
+        self._progress.setVisible(False)
+        self._status = QUEUED
+        self._refresh_footer()
+
+    # ------------------------------------------------------------------
+    # Footer rendering
+    # ------------------------------------------------------------------
+
+    def _refresh_footer(self):
+        # Left side: face-count badge — only meaningful when DONE
+        if self._status == DONE and self._face_count > 0:
+            self._face_lbl.setText(u"{0} △".format(_fmt_count(self._face_count)))
+        else:
+            self._face_lbl.setText(u"")
+
+        # Right side: hint text varies by status
+        if self._status == DONE:
+            if self._gen_seconds is not None and self._gen_seconds >= 0.05:
+                hint = u"Double-click to apply · {0:.1f}s".format(self._gen_seconds)
+            else:
+                hint = _FOOTER_TEXT[DONE]
+            color = _FG_DIM
+        elif self._status == RUNNING:
+            hint = _FOOTER_TEXT[RUNNING]
+            color = _ACCENT
+        elif self._status == FAILED:
+            hint = _FOOTER_TEXT[FAILED]
+            color = _FG_ERR
+        else:
+            hint = _FOOTER_TEXT[QUEUED]
+            color = _FG_FAINT
+        self._hint_lbl.setText(hint)
+        self._hint_lbl.setStyleSheet(
+            "color: {0}; font-size: 10px;".format(color)
+        )
+
+    def _on_pulse(self):
+        """Drive an indeterminate left-to-right shimmer while RUNNING."""
+        self._pulse_value = (self._pulse_value + 4) % 100
+        self._progress.set_value(self._pulse_value)
+
+    # ------------------------------------------------------------------
+    # Event filter: forward clicks/double-clicks on MeshViewer to panel
+    # signals while letting the viewer still handle orbit/zoom.
+    # ------------------------------------------------------------------
+
+    def eventFilter(self, obj, event):
+        if obj is self._viewer:
+            et = event.type()
+            if et == QtCore.QEvent.MouseButtonDblClick:
+                if event.button() == QtCore.Qt.LeftButton:
+                    self._skip_click_after_dbl = True
+                    self.confirmed.emit(self._plugin_id)
+                return True
+            if et == QtCore.QEvent.MouseButtonRelease:
+                if event.button() != QtCore.Qt.LeftButton:
+                    return False
+                if self._skip_click_after_dbl:
+                    self._skip_click_after_dbl = False
+                    return True
+                # Orbit drag should not trigger preview.
+                if getattr(self._viewer, "_did_drag", False):
+                    self._viewer._did_drag = False
+                    return False
+                self.clicked.emit(self._plugin_id)
+        return super(PluginPanel, self).eventFilter(obj, event)
+
+    def mouseReleaseEvent(self, event):
+        # Title/footer dblclick sets skip; clear it on any panel release so the
+        # next viewer click is not swallowed.
+        if self._skip_click_after_dbl:
+            self._skip_click_after_dbl = False
+        super(PluginPanel, self).mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        # Footer / title bar double-click (viewer uses eventFilter above).
+        if event.button() == QtCore.Qt.LeftButton:
+            self._skip_click_after_dbl = True
+            self.confirmed.emit(self._plugin_id)
+        super(PluginPanel, self).mouseDoubleClickEvent(event)
+
+    # ------------------------------------------------------------------
+
+    def _apply_border(self, selected):
+        if selected:
+            border = _BORDER_HOT
+            bg     = _BG_SOFT
+            border_w = 2
+        else:
+            border = _BORDER
+            bg     = _BG
+            border_w = 1
+        self.setStyleSheet(
+            "PluginPanel {{ border: {w}px solid {c}; border-radius: 6px;"
+            " background: {bg}; }}".format(w=border_w, c=border, bg=bg)
+        )
+
+    def sizeHint(self):
+        return QtCore.QSize(PANEL_MIN_W, PANEL_HEIGHT)
+
+
+# ======================================================================
+# ui/lod_view.py
+# ======================================================================
+
+"""
+GeoPicker - LOD View
+=====================
+Scroll area containing all PluginPanel widgets in a FlowLayout.
+One PluginPanel is created per plugin and reused across batch items.
+"""
+
+from PySide2 import QtCore, QtWidgets
+
+
+
+class LodView(QtWidgets.QScrollArea):
+    """
+    Hosts N PluginPanel widgets (one per plugin) in a FlowLayout.
+    Exposes signals forwarded from individual panels.
+    """
+
+    panel_clicked   = QtCore.Signal(str)   # plugin_id
+    panel_confirmed = QtCore.Signal(str)   # plugin_id
+
+    def __init__(self, parent=None):
+        super(LodView, self).__init__(parent)
+        self.setWidgetResizable(True)
+        self.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+        # No background — defer to Maya's native palette.
+        self.setStyleSheet("QScrollArea { border: none; background: transparent; }")
+        self.viewport().setStyleSheet("background: transparent;")
+
+        self._container = QtWidgets.QWidget()
+        self._container.setStyleSheet("background: transparent;")
+        self._flow = FlowLayout(h_spacing=12, v_spacing=12)
+        self._container.setLayout(self._flow)
+        self.setWidget(self._container)
+
+        self._panels = {}   # plugin_id → PluginPanel
+
+    # ------------------------------------------------------------------
+    # Panel management
+    # ------------------------------------------------------------------
+
+    def build_panels(self, plugins):
+        """
+        Create (or recreate) one PluginPanel per plugin entry.
+        plugins = [{"meta": dict, "module": module}, ...]
+        """
+        # Remove existing panels
+        while self._flow.count():
+            item = self._flow.takeAt(0)
+            if item and item.widget():
+                item.widget().deleteLater()
+        self._panels.clear()
+
+        for p in plugins:
+            meta = p["meta"]
+            pid  = meta["id"]
+            panel = PluginPanel(
+                plugin_id      = pid,
+                plugin_name    = meta.get("name",    pid),
+                plugin_version = meta.get("version", ""),
+                parent         = self._container,
+            )
+            panel.clicked.connect(self._on_panel_clicked)
+            panel.confirmed.connect(self.panel_confirmed)
+            self._flow.addWidget(panel)
+            self._panels[pid] = panel
+
+        self._container.adjustSize()
+
+    def reset_all(self, clear_selection=True):
+        """Reset every panel to QUEUED state.
+
+        clear_selection: when False, leaves each panel's PREVIEW highlight
+        untouched.  Callers that just want to refresh status/mesh content
+        (e.g. selection-change cache redraw) pass False so the user's
+        active preview pick is not silently dropped.
+        """
+        for panel in self._panels.values():
+            panel.set_status(QUEUED)
+            if clear_selection:
+                panel.set_selected(False)
+            panel.reset()
+
+    # ------------------------------------------------------------------
+    # Task result handling
+    # ------------------------------------------------------------------
+
+    def on_task_done(self, task):
+        """Called by dock after each GenerationTask completes."""
+        panel = self._panels.get(task.plugin_id)
+        if panel is None:
+            return
+        panel.set_status(task.status)
+        if task.status == DONE and task.fbx_path:
+            panel.load_fbx(task.fbx_path)
+        elif task.status == FAILED:
+            panel.set_error(task.error or u"Unknown error")
+
+    def set_panel_selected(self, plugin_id):
+        for pid, panel in self._panels.items():
+            panel.set_selected(pid == plugin_id)
+        if plugin_id is None:
+            self._clear_maya_selection()
+
+    def clear_panel_highlight(self):
+        """Unhighlight plugin cards without touching Maya selection."""
+        for panel in self._panels.values():
+            panel.set_selected(False)
+
+    @staticmethod
+    def _clear_maya_selection():
+        """No plugin card selected — keep Maya selection empty."""
+        try:
+            import maya.cmds as cmds
+            cmds.select(clear=True)
+        except Exception:
+            pass
+
+    def get_panel(self, plugin_id):
+        """Return the PluginPanel for the given plugin_id, or None."""
+        return self._panels.get(plugin_id)
+
+    # ------------------------------------------------------------------
+    # Signal forwarders
+    # ------------------------------------------------------------------
+
+    def _on_panel_clicked(self, plugin_id):
+        self.set_panel_selected(plugin_id)
+        self.panel_clicked.emit(plugin_id)
+
+
+# ======================================================================
+# ui/dock.py
+# ======================================================================
+
 """
 GeoPicker - Main Dock Panel
 ============================
@@ -14,67 +1272,20 @@ import maya.cmds as cmds
 from maya.app.general.mayaMixin import MayaQWidgetDockableMixin
 from PySide2 import QtWidgets, QtCore, QtGui
 
-from core.cache_manager import CacheManager
+# colour aliases already set above (theme section)
 
-# Decode __file__ using the filesystem encoding so Chinese paths work on Windows
-_dock_file = __file__
-if isinstance(_dock_file, bytes):
-    _dock_file = _dock_file.decode(sys.getfilesystemencoding() or "mbcs")
-TOOL_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(_dock_file)))
-
-# ---- Colour palette ----
-# We deliberately do NOT paint a custom dock-wide background.  Maya's own
-# panel colour (~#444) shows through and the tool blends with the rest of
-# the UI.  Only the small "card" surfaces (header strip, plugin panels) get
-# a slight tint so they read as containers.
-_BG_HEADER       = "rgba(0,0,0,40)"        # ~16% black tint over Maya panel
-_BG_FIELD        = "rgba(0,0,0,55)"
-_BG_BTN          = "rgba(255,255,255,12)"  # subtle button raise
-_BG_BTN_HOVER    = "rgba(255,255,255,24)"
-_BG_PANEL_CARD   = "rgba(0,0,0,40)"        # plugin card body
-_BG_PANEL_HOT    = "rgba(59,138,255,30)"   # selected card body
-_FG_MAIN         = "#dcdcdc"
-_FG_DIM          = "#9aa0a8"
-_FG_FAINT        = "#6b7079"
-_FG_WARN         = "#e0a262"
-_FG_OK           = "#7bcf99"
-_FG_ERR          = "#e06b6b"
-_ACCENT          = "#3b8aff"
-_ACCENT_HOVER    = "#4f96ff"
-_SEP             = "rgba(255,255,255,20)"
-
-# Status chip colours for the progress strip (one chip per mesh)
-_CHIP_QUEUED   = "rgba(255,255,255,40)"
-_CHIP_CURRENT  = _ACCENT
-_CHIP_DONE     = "#5fa372"
-_CHIP_FAILED   = "#c45656"
-_CHIP_PENDING  = "rgba(255,255,255,40)"
+# Tool root: prefer geopicker.TOOL_ROOT (survives execfile without __file__)
+try:
+    from geopicker import TOOL_ROOT
+except Exception:
+    _dock_file = __file__
+    if isinstance(_dock_file, bytes):
+        _dock_file = _dock_file.decode(sys.getfilesystemencoding() or "mbcs")
+    TOOL_ROOT = os.path.dirname(os.path.abspath(_dock_file))
 
 
-class _StatusLabel(QtWidgets.QLabel):
-    def set_ok(self, text):
-        self.setText(text)
-        self.setStyleSheet("color: {0}; font-size: 11px;".format(_FG_OK))
-
-    def set_warn(self, text):
-        self.setText(text)
-        self.setStyleSheet("color: {0}; font-size: 11px;".format(_FG_WARN))
-
-    def set_dim(self, text):
-        self.setText(text)
-        self.setStyleSheet("color: {0}; font-size: 11px;".format(_FG_DIM))
-
-    def set_info(self, text):
-        self.setText(text)
-        self.setStyleSheet("color: {0}; font-size: 11px;".format(_FG_MAIN))
 
 
-def _fmt_count(n):
-    """Format integer with thousands separator (Py2/Py3 compatible)."""
-    try:
-        return u"{0:,}".format(int(n))
-    except Exception:
-        return u"{0}".format(n)
 
 
 # ======================================================================
@@ -96,8 +1307,8 @@ class _ProgressStrip(QtWidgets.QWidget):
     def __init__(self, parent=None):
         super(_ProgressStrip, self).__init__(parent)
         self._states = []
-        self.setFixedHeight(14)
-        self._chip_h = 8
+        self.setFixedHeight(6)
+        self._chip_h = 4
 
     # ------------------------------------------------------------------
 
@@ -122,9 +1333,9 @@ class _ProgressStrip(QtWidgets.QWidget):
 
         w = self.width()
         # 4 px gap between chips, chips fill available width
-        gap = 4
+        gap = 2
         total_gap = gap * (n - 1)
-        chip_w = max(6, int((w - total_gap) / float(n)))
+        chip_w = max(4, int((w - total_gap) / float(n)))
         x = 0
         y = (self.height() - self._chip_h) // 2
 
@@ -138,7 +1349,7 @@ class _ProgressStrip(QtWidgets.QWidget):
         for st in self._states:
             colour = colours.get(st, _CHIP_PENDING)
             p.setBrush(QtGui.QColor(colour))
-            p.drawRoundedRect(x, y, chip_w, self._chip_h, 2, 2)
+            p.drawRoundedRect(x, y, chip_w, self._chip_h, 1, 1)
             x += chip_w + gap
         p.end()
 
@@ -333,7 +1544,6 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         # The Maya selection active when the user clicked "Generate".
         # Usually the top-level group (e.g. |TestGroup).  Used as the
         # Maya selection captured when the user clicked Generate.
-        self._gen_sel         = []
 
         # Deferred auto-navigation target (-1 = none pending)
         self._pending_nav_pos = -1
@@ -371,7 +1581,7 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         # Clear preview reference
         if self._preview_mgr is not None:
             try:
-                self._preview_mgr.clear()
+                self._preview_mgr.destroy(restore_source=True)
             except Exception:
                 pass
         # Call cleanup on every loaded plugin module
@@ -408,32 +1618,28 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
 
     def _build_ui(self):
         root = QtWidgets.QVBoxLayout(self)
-        root.setContentsMargins(10, 10, 10, 8)
-        root.setSpacing(8)
+        root.setContentsMargins(8, 6, 8, 4)
+        root.setSpacing(4)
 
-        # ==============================================================
-        # Header strip — rounded card containing model name, mesh stats,
-        # Header: selection status + action buttons (生成 / 清理).
-        # ==============================================================
+        # Header: selection + actions + keep-% (compact single row)
         header_card = QtWidgets.QFrame()
         header_card.setObjectName("HeaderCard")
         header_card.setStyleSheet(
             "QFrame#HeaderCard {{ background: {bg}; border-radius: 6px;"
             " border: 1px solid {sep}; }}".format(bg=_BG_HEADER, sep=_SEP)
         )
-        header_card.setFixedHeight(40)
+        header_card.setFixedHeight(36)
         hdr = QtWidgets.QHBoxLayout(header_card)
-        hdr.setContentsMargins(12, 4, 8, 4)
-        hdr.setSpacing(8)
+        hdr.setContentsMargins(10, 2, 6, 2)
+        hdr.setSpacing(6)
 
-        self._model_label = QtWidgets.QLabel(u"未选择模型")
+        self._model_label = QtWidgets.QLabel(u"No selection")
         self._model_label.setStyleSheet(
             "font-weight: 600; font-size: 12px; color: {0};".format(_FG_MAIN)
         )
-        self._model_label.setMaximumWidth(180)
+        self._model_label.setMaximumWidth(160)
         hdr.addWidget(self._model_label)
 
-        # combined "70,200 △ · 12 mesh" stats label
         self._stats_label = QtWidgets.QLabel(u"")
         self._stats_label.setStyleSheet(
             "color: {0}; font-size: 11px;".format(_FG_DIM)
@@ -442,11 +1648,10 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
 
         hdr.addStretch()
 
-        # Generate (cyan, primary)
-        self._generate_btn = QtWidgets.QPushButton(u"生成")
+        self._generate_btn = QtWidgets.QPushButton(u"Generate")
         self._generate_btn.setEnabled(False)
-        self._generate_btn.setFixedHeight(28)
-        self._generate_btn.setFixedWidth(58)
+        self._generate_btn.setFixedHeight(26)
+        self._generate_btn.setFixedWidth(70)
         self._generate_btn.setCursor(QtCore.Qt.PointingHandCursor)
         self._generate_btn.setStyleSheet(
             "QPushButton {{"
@@ -461,13 +1666,12 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self._generate_btn.clicked.connect(self._on_generate)
         hdr.addWidget(self._generate_btn)
 
-        # 清理: cache + Originals group + plugin temps
-        self._cleanup_btn = QtWidgets.QPushButton(u"清理")
-        self._cleanup_btn.setFixedHeight(28)
+        self._cleanup_btn = QtWidgets.QPushButton(u"Clean")
+        self._cleanup_btn.setFixedHeight(26)
         self._cleanup_btn.setFixedWidth(52)
         self._cleanup_btn.setCursor(QtCore.Qt.PointingHandCursor)
         self._cleanup_btn.setToolTip(
-            u"清除 FBX 缓存、_GeoPicker_Originals，以及插件产生的临时文件"
+            u"Clear FBX cache, _GeoPicker_Originals, and plugin temp files"
         )
         self._cleanup_btn.setStyleSheet(
             "QPushButton {{"
@@ -481,98 +1685,60 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self._cleanup_btn.clicked.connect(self._on_cleanup)
         hdr.addWidget(self._cleanup_btn)
 
+        # Keep-% at end of header (no slider)
+        keep_lbl = QtWidgets.QLabel(u"Keep")
+        keep_lbl.setStyleSheet("color: {0}; font-size: 11px;".format(_FG_DIM))
+        hdr.addWidget(keep_lbl)
+
+        self._ratio_spin = QtWidgets.QSpinBox()
+        self._ratio_spin.setRange(1, 100)
+        self._ratio_spin.setValue(10)
+        self._ratio_spin.setSuffix(u"%")
+        self._ratio_spin.setFixedWidth(62)
+        self._ratio_spin.setFixedHeight(24)
+        self._ratio_spin.setToolTip(
+            u"Face keep percentage (1–100). Changing regenerates the current item."
+        )
+        self._ratio_spin.setStyleSheet(
+            "QSpinBox {{"
+            "  background:{bg}; color:{fg}; border:1px solid {bd};"
+            "  border-radius:3px; padding: 0 2px; font-size:11px;"
+            "}}"
+            "QSpinBox::up-button, QSpinBox::down-button {{ width: 14px; }}".format(
+                bg=_BG_FIELD, fg=_FG_MAIN, bd=_SEP
+            )
+        )
+        self._ratio_spin.valueChanged.connect(self._on_ratio_changed)
+        hdr.addWidget(self._ratio_spin)
+
         root.addWidget(header_card)
 
-        # ==============================================================
-        # Ratio slider row
-        # ==============================================================
-        ratio_row = QtWidgets.QHBoxLayout()
-        ratio_row.setContentsMargins(2, 0, 2, 0)
-        ratio_row.setSpacing(8)
-
-        ratio_lbl = QtWidgets.QLabel(u"简化比例")
-        ratio_lbl.setStyleSheet("color: {0}; font-size: 11px;".format(_FG_DIM))
-        ratio_row.addWidget(ratio_lbl)
-
-        self._ratio_slider = QtWidgets.QSlider(QtCore.Qt.Horizontal)
-        self._ratio_slider.setRange(1, 100)
-        self._ratio_slider.setValue(10)
-        self._ratio_slider.setToolTip(u"设定简化百分比 (1–100%)，调整后自动重新生成当前模型")
-        self._ratio_slider.setStyleSheet(
-            "QSlider::groove:horizontal {{ height: 4px; background: {bg};"
-            " border-radius: 2px; }}"
-            "QSlider::handle:horizontal {{ width: 14px; height: 14px;"
-            " margin: -5px 0; background: {a}; border-radius: 7px;"
-            " border: none; }}"
-            "QSlider::sub-page:horizontal {{ background: {a};"
-            " border-radius: 2px; }}".format(bg=_BG_FIELD, a=_ACCENT)
-        )
-        self._ratio_slider.valueChanged.connect(self._on_ratio_changed)
-        ratio_row.addWidget(self._ratio_slider, 1)
-
-        self._ratio_label = QtWidgets.QLabel(u"10%")
-        self._ratio_label.setStyleSheet(
-            "color: {0}; font-size: 11px; font-weight: 600; min-width: 36px;".format(_FG_MAIN)
-        )
-        self._ratio_label.setAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
-        ratio_row.addWidget(self._ratio_label)
-
-        root.addLayout(ratio_row)
-
-        # ==============================================================
-        # Mesh-progress strip — coloured chips, one per mesh
-        # ==============================================================
+        # Mesh-progress strip (minimal height)
         strip_row = QtWidgets.QHBoxLayout()
         strip_row.setContentsMargins(2, 0, 2, 0)
-        strip_row.setSpacing(8)
+        strip_row.setSpacing(4)
 
         self._progress_strip = _ProgressStrip()
         strip_row.addWidget(self._progress_strip, 1)
 
         self._counter_label = QtWidgets.QLabel(u"")
         self._counter_label.setStyleSheet(
-            "color: {0}; font-size: 10px; min-width: 36px;".format(_FG_DIM)
+            "color: {0}; font-size: 9px; min-width: 28px;".format(_FG_DIM)
         )
         self._counter_label.setAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
         strip_row.addWidget(self._counter_label)
 
         root.addLayout(strip_row)
 
-        # ---- Hidden legacy widgets (still referenced by old code paths) ----
-        # All of these are parented to `self` so they're not free-floating
-        # top-level windows.  A QWidget without a parent that is later made
-        # visible appears as its own popup — that was the source of the
-        # rogue progress dialog the user reported.
-        self._status_label = _StatusLabel(self)
-        self._status_label.set_dim(u"请在 Maya 中选择模型")
-        self._status_label.hide()
-
-        # Header navigation buttons (still wired but hidden in the new UI).
-        self._prev_btn = self._nav_button(u"◀")
-        self._prev_btn.setParent(self)
-        self._next_btn = self._nav_button(u"▶")
-        self._next_btn.setParent(self)
-        self._prev_btn.setEnabled(False)
-        self._next_btn.setEnabled(False)
-        self._prev_btn.clicked.connect(self._go_prev)
-        self._next_btn.clicked.connect(self._go_next)
-        self._prev_btn.hide()
-        self._next_btn.hide()
-
-        # ==============================================================
-        # Plugin panel area
-        # ==============================================================
-        from ui.lod_view import LodView
+        # Plugin panels
         self._lod_view = LodView(self)
         self._lod_view.panel_clicked.connect(self._on_panel_clicked)
         self._lod_view.panel_confirmed.connect(self._on_panel_confirmed)
         root.addWidget(self._lod_view, 1)
 
-        # ==============================================================
         # Footer
-        # ==============================================================
         footer = QtWidgets.QHBoxLayout()
-        footer.setContentsMargins(2, 2, 2, 0)
+        footer.setContentsMargins(2, 0, 2, 0)
         footer.setSpacing(4)
         try:
             import geopicker as _gp_mod
@@ -583,9 +1749,6 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         ftr_left.setStyleSheet("color: {0}; font-size: 10px;".format(_FG_FAINT))
         footer.addWidget(ftr_left)
         footer.addStretch()
-        self._footer_src = QtWidgets.QLabel(u"")
-        self._footer_src.setStyleSheet("color: {0}; font-size: 10px;".format(_FG_FAINT))
-        footer.addWidget(self._footer_src)
         root.addLayout(footer)
 
     # ------------------------------------------------------------------
@@ -595,7 +1758,7 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
     def _load_plugins(self):
         plugin_dir = os.path.join(TOOL_ROOT, "plugins")
         try:
-            from core.plugin_loader import load_plugins
+            from geopicker import load_plugins
             self._plugins = load_plugins(plugin_dir)
         except Exception as e:
             cmds.warning("[GeoPicker] Plugin loader error: {0}".format(e))
@@ -603,9 +1766,8 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
 
         if self._plugins:
             self._lod_view.build_panels(self._plugins)
-            self._status_label.set_dim(u"请在 Maya 中选择模型")
         else:
-            self._status_label.set_warn(u"未找到插件，请检查 plugins/ 目录")
+            cmds.warning(u"[GeoPicker] No plugins found — check the plugins/ folder")
 
     # ------------------------------------------------------------------
     # Manager init
@@ -613,13 +1775,13 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
 
     def _init_managers(self):
         try:
-            from core.preview_manager import PreviewManager
+            from geopicker import PreviewManager
             self._preview_mgr = PreviewManager()
         except Exception as e:
             cmds.warning("[GeoPicker] PreviewManager init error: {0}".format(e))
 
         try:
-            from core.replace_manager import ReplaceManager
+            from geopicker import ReplaceManager
             self._replace_mgr = ReplaceManager(self._preview_mgr)
         except Exception as e:
             cmds.warning("[GeoPicker] ReplaceManager init error: {0}".format(e))
@@ -630,7 +1792,7 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
 
     def _start_watcher(self):
         try:
-            from core.selection_watcher import SelectionWatcher
+            from geopicker import SelectionWatcher
             self._watcher = SelectionWatcher(self._on_selection_changed)
             self._watcher.start()
             self._watcher.refresh()
@@ -701,13 +1863,8 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
 
             self._generate_btn.setEnabled(has_sel and has_plugin)
 
-            # msg 为空字符串时表示这是 GeoPicker 内部节点的选择（如预览引用），
-            # 批次列表已被原样保留，无需更新状态栏避免覆盖现有提示
-            if msg:
-                if has_sel:
-                    self._status_label.set_ok(msg)
-                else:
-                    self._status_label.set_dim(msg)
+            # Empty msg: internal GeoPicker selection; keep batch, leave header alone.
+            # Visible state is carried by model/stats labels and the progress strip.
 
             # Auto-navigate: when exactly one mesh is selected and it exists
             # in the current processing queue, jump to that item's results.
@@ -748,17 +1905,12 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             pass
 
     # ------------------------------------------------------------------
-    # Ratio slider
+    # Keep percentage
     # ------------------------------------------------------------------
 
     def _on_ratio_changed(self, value):
         """Update global percentage and auto-regenerate current item after debounce."""
         self._percentage = float(value)
-        try:
-            self._ratio_label.setText(u"{0}%".format(value))
-        except RuntimeError:
-            return
-        # Only trigger regen if there are existing results to refresh
         if self._lod_manager is not None and self._batch_list:
             self._regen_timer.start(800)
 
@@ -787,30 +1939,22 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             pass
         try:
             self._generate_btn.setEnabled(False)
-            self._status_label.set_info(u"重新生成… (0/{0})".format(n_plugins))
         except RuntimeError:
             pass
 
-        from core.lod_manager import LodManager
+        from geopicker import LodManager
 
         _done = [0]
 
         def on_task(task):
             _done[0] += 1
-            pct = int(100.0 * _done[0] / n_plugins) if n_plugins else 100
-            try:
-                self._status_label.set_info(
-                    u"重新生成… ({0}/{1})".format(_done[0], n_plugins)
-                )
-            except RuntimeError:
-                pass
             panel = self._lod_view.get_panel(task.plugin_id)
             if panel:
                 panel.set_status(task.status)
                 if task.status == "done" and task.fbx_path:
                     panel.load_fbx(task.fbx_path)
                 elif task.status == "failed":
-                    panel.set_error(task.error or u"失败")
+                    panel.set_error(task.error or u"Failed")
             try:
                 QtWidgets.QApplication.processEvents()
             except Exception:
@@ -844,9 +1988,9 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         try:
             self._generate_btn.setEnabled(bool(self._batch_list and self._plugins))
             if n_failed:
-                self._status_label.set_warn(u"重新生成完成，{0} 个失败".format(n_failed))
-            else:
-                self._status_label.set_ok(u"重新生成完成")
+                cmds.warning(
+                    u"[GeoPicker] Regen finished, {0} failed".format(n_failed)
+                )
         except RuntimeError:
             pass
 
@@ -867,13 +2011,10 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
 
         # ---- Model name + stats ----
         if n == 0:
-            self._model_label.setText(u"未选择模型")
+            self._model_label.setText(u"No selection")
             self._stats_label.setText(u"")
             self._counter_label.setText(u"")
-            self._footer_src.setText(u"")
             self._progress_strip.clear()
-            self._prev_btn.setEnabled(False)
-            self._next_btn.setEnabled(False)
             return
 
         item = batch[pos]
@@ -882,18 +2023,6 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             name = name[:20] + u"…"
         self._model_label.setText(name)
 
-        total_faces = self._batch_face_total()
-        if total_faces > 0:
-            stats = u"{0} △ · {1} mesh".format(_fmt_count(total_faces), n)
-        else:
-            stats = u"{0} mesh".format(n)
-        self._stats_label.setText(stats)
-        if total_faces > 0:
-            self._footer_src.setText(u"src: {0} △".format(_fmt_count(total_faces)))
-        else:
-            self._footer_src.setText(u"")
-
-        self._counter_label.setText(u"{0}/{1}".format(pos + 1, n))
 
         # ---- Progress strip states ----
         states = []
@@ -910,33 +2039,7 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
                 states.append("current" if i == pos else "pending")
         self._progress_strip.set_states(states)
 
-        self._prev_btn.setEnabled(pos > 0)
-        self._next_btn.setEnabled(pos < n - 1)
 
-    def _batch_face_total(self):
-        """Sum face counts across the active batch (uses Maya polyEvaluate).
-
-        Returns 0 if the count cannot be determined.  Cached on each call
-        because polyEvaluate is fast.
-        """
-        batch = self._gen_batch or self._batch_list
-        if not batch:
-            return 0
-        total = 0
-        try:
-            for item in batch:
-                node = item.get("long_name")
-                if not node or not cmds.objExists(node):
-                    continue
-                try:
-                    fc = cmds.polyEvaluate(node, face=True)
-                    if isinstance(fc, int):
-                        total += fc
-                except Exception:
-                    continue
-        except Exception:
-            return 0
-        return total
 
     def _chip_state_for(self, node_name):
         """Map a queue node to a progress-strip chip state."""
@@ -963,42 +2066,7 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             return "pending"
         return "queued"
 
-    def _go_prev(self):
-        target_pos = (self._gen_batch_pos - 1) if self._gen_batch else (self._current_idx - 1)
-        if target_pos < 0:
-            return
-        self._suppress_watcher = True
-        try:
-            self._clear_preview_and_selection()
-            if self._gen_batch:
-                self._gen_batch_pos = target_pos
-            else:
-                self._current_idx = target_pos
-            self._refresh_header()
-            self._show_current_results()
-        finally:
-            self._suppress_watcher = False
 
-    def _go_next(self):
-        if self._gen_batch:
-            if self._gen_batch_pos >= len(self._gen_batch) - 1:
-                return
-            target_pos = self._gen_batch_pos + 1
-        else:
-            if self._current_idx >= len(self._batch_list) - 1:
-                return
-            target_pos = self._current_idx + 1
-        self._suppress_watcher = True
-        try:
-            self._clear_preview_and_selection()
-            if self._gen_batch:
-                self._gen_batch_pos = target_pos
-            else:
-                self._current_idx = target_pos
-            self._refresh_header()
-            self._show_current_results()
-        finally:
-            self._suppress_watcher = False
 
     def _clear_preview_and_selection(self):
         """Hide preview for queue navigation; restore source visibility."""
@@ -1058,14 +2126,14 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         try:
             if self._preview_mgr is not None:
                 try:
-                    self._preview_mgr.purge_preview_slot()
+                    self._preview_mgr.destroy()
                 except Exception:
                     pass
             self._lod_view.set_panel_selected(None)
             nodes = self._collect_replaced_nodes_for_batch()
             for n in nodes:
                 try:
-                    from core.replace_manager import ReplaceManager
+                    from geopicker import ReplaceManager
                     ReplaceManager._ensure_node_visible(n)
                 except Exception:
                     pass
@@ -1110,7 +2178,7 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             if task.status == "done" and task.fbx_path:
                 panel.load_fbx(task.fbx_path)
             elif task.status == "failed":
-                panel.set_error(task.error or u"未知错误")
+                panel.set_error(task.error or u"Unknown error")
 
     # ------------------------------------------------------------------
     # Generation
@@ -1136,11 +2204,11 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         # Pause the watcher for the entire duration of generation.
         self._stop_watcher()
 
-        from core.lod_manager import LodManager
+        from geopicker import LodManager
         self._lod_manager = LodManager(
             self._work_dir,
             task_done_cb = self._on_task_done,
-            all_done_cb  = self._on_all_done,
+            all_done_cb  = None,
         )
         options = {"percentage": self._percentage}
         self._lod_manager.build(self._batch_list, self._plugins, options=options)
@@ -1155,55 +2223,55 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         # Reset UI
         self._lod_view.reset_all()
         self._generate_btn.setEnabled(False)
-        self._status_label.set_info(
-            u"正在生成… (0/{0})".format(self._lod_manager.total_count)
-        )
         self._refresh_header()
 
-        self._gen_sel = saved_sel
+        # Non-blocking parallel: export/prepare on main thread, then mayapy /
+        # hython workers; poll via evalDeferred until finished.
+        self._gen_cancelled = False
+        self._lod_manager.start()
+        for _t in self._lod_manager.all_tasks:
+            if _t.status == "running":
+                try:
+                    self._on_task_done(_t)
+                except Exception:
+                    pass
+        cmds.evalDeferred(self._poll_gen_tasks)
 
-        # Non-blocking: drain the task queue one item per evalDeferred tick so
-        # the UI stays responsive and the user can interact with completed panels
-        # while remaining tasks are still running.
-        self._gen_cancelled  = False
-        self._gen_saved_sel  = saved_sel
-        self._gen_task_queue = list(self._lod_manager._queue)
-        cmds.evalDeferred(self._run_next_gen_task)
-
-    def _run_next_gen_task(self):
-        """Deferred: run one generation task, update UI, schedule the next.
-
-        Called via cmds.evalDeferred so the Maya event loop (and Qt repaint)
-        gets a tick between tasks — the UI stays responsive and the user can
-        single-click a completed panel while others are still generating.
-        """
-        if self._gen_cancelled or not self._gen_task_queue:
-            # Queue empty or dock closed — finish up.
-            if not self._gen_cancelled:
-                self._on_all_done()
-            # Selection is preserved by load_fbx_mesh / managers themselves.
+    def _poll_gen_tasks(self):
+        """Deferred: collect finished workers and keep UI responsive."""
+        if self._gen_cancelled or self._lod_manager is None:
             self._start_watcher()
             return
 
-        task, fn = self._gen_task_queue.pop(0)
-        task.run(fn)
-        self._on_task_done(task)
+        # Notify newly-running tasks so panels show progress.
+        for _t in self._lod_manager.all_tasks:
+            if _t.status == "running" and _t.source_node:
+                try:
+                    if self._gen_batch and self._gen_batch_pos < len(self._gen_batch):
+                        current_node = self._gen_batch[self._gen_batch_pos]["long_name"]
+                        if _t.source_node == current_node:
+                            self._lod_view.on_task_done(_t)
+                except Exception:
+                    pass
 
-        # Schedule the next task in the next event-loop tick.
-        cmds.evalDeferred(self._run_next_gen_task)
+        done = False
+        try:
+            done = self._lod_manager.poll()
+        except Exception as e:
+            cmds.warning("[GeoPicker] poll failed: {0}".format(e))
+            done = True
+
+        if done:
+            if not self._gen_cancelled:
+                self._on_all_done()
+            self._start_watcher()
+            return
+
+        cmds.evalDeferred(self._poll_gen_tasks)
 
     def _on_task_done(self, task):
         """Called after each task; update progress and panels."""
         if self._lod_manager is None:
-            return
-
-        done = self._lod_manager.done_count
-        total = self._lod_manager.total_count
-        try:
-            self._status_label.set_info(
-                u"正在生成… ({0}/{1})".format(done, total)
-            )
-        except RuntimeError:
             return
 
         # Persist result in the cache so it survives this generation session.
@@ -1239,14 +2307,9 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         # Keep _gen_batch so the artist can review/replace and auto-advance
         # through the batch after generation finishes (Release 1 workflow).
         try:
-            n = self._cache_mgr.node_count()
             if failed:
-                self._status_label.set_warn(
-                    u"完成，{0} 个任务失败（缓存 {1} 个模型）".format(failed, n)
-                )
-            else:
-                self._status_label.set_ok(
-                    u"全部完成，共 {0} 个结果（缓存 {1} 个模型）".format(total, n)
+                cmds.warning(
+                    u"[GeoPicker] Generation finished, {0} failed".format(failed)
                 )
             self._generate_btn.setEnabled(bool(self._batch_list and self._plugins))
             self._refresh_header()
@@ -1274,21 +2337,19 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             return
         self._flush_pending_queue_nav()
         if self._preview_mgr is None:
-            cmds.warning(u"[GeoPicker] PreviewManager 未初始化")
+            cmds.warning(u"[GeoPicker] PreviewManager not initialized")
             return
 
         fbx_path    = self._fbx_for_current(plugin_id)
         source_node = self._source_node_for_current()
 
         if fbx_path is None:
-            self._status_label.set_warn(u"该插件尚无生成结果")
+            cmds.warning(u"[GeoPicker] No result for this plugin yet")
             return
 
         if source_node is None:
-            self._status_label.set_warn(u"找不到原始节点")
+            cmds.warning(u"[GeoPicker] Source node not found")
             return
-
-        self._status_label.set_info(u"预览: {0}".format(plugin_id))
 
         # Suppress watcher during reference load; preview manager selects
         # |_GeoPicker_Preview when done so wireframe is visible in the viewport.
@@ -1297,9 +2358,8 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             self._preview_mgr.preview(fbx_path, source_node)
         except Exception as e:
             import traceback
-            cmds.warning(u"[GeoPicker] 预览错误: {0}".format(e))
+            cmds.warning(u"[GeoPicker] Preview error: {0}".format(e))
             cmds.warning(traceback.format_exc())
-            self._status_label.set_warn(u"预览失败: {0}".format(e))
         finally:
             self._suppress_watcher = False
 
@@ -1326,17 +2386,17 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         if self._confirm_busy or self._queue_finished:
             return
         if self._replace_mgr is None:
-            cmds.warning(u"[GeoPicker] ReplaceManager 未初始化")
+            cmds.warning(u"[GeoPicker] ReplaceManager not initialized")
             return
 
         fbx_path    = self._fbx_for_current(plugin_id)
         source_node = self._source_node_for_current()
 
         if fbx_path is None:
-            self._status_label.set_warn(u"该插件尚无生成结果")
+            cmds.warning(u"[GeoPicker] No result for this plugin yet")
             return
         if source_node is None:
-            self._status_label.set_warn(u"找不到原始节点")
+            cmds.warning(u"[GeoPicker] Source node not found")
             return
 
         short = source_node.split("|")[-1]
@@ -1356,10 +2416,9 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             self._suppress_watcher = True
             try:
                 if self._preview_mgr is not None:
-                    self._preview_mgr.purge_preview_slot()
+                    self._preview_mgr.destroy()
                 if self._is_last_queue_item():
                     self._finish_batch_queue()
-                    self._status_label.set_ok(u"所有模型已处理完毕")
                 else:
                     self._advance_queue()
             finally:
@@ -1374,27 +2433,24 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         is_last = self._is_last_queue_item()
         hold_busy_for_deferred = False
         try:
-            self._status_label.set_info(u"替换中: {0}…".format(short))
             try:
                 new_node = self._replace_mgr.replace(fbx_path, source_node)
             except Exception as e:
-                cmds.warning(u"[GeoPicker] 替换错误: {0}".format(e))
-                self._status_label.set_warn(u"替换失败: {0}".format(e))
+                cmds.warning(u"[GeoPicker] Replace error: {0}".format(e))
                 return
 
             if not new_node:
-                self._status_label.set_warn(u"替换失败，请检查 Script Editor")
                 return
 
             self._last_replace_node = new_node
             if self._preview_mgr is not None:
-                self._preview_mgr.purge_preview_slot()
+                self._preview_mgr.destroy()
 
             # Keep the replaced mesh selected so the viewport shows wireframe
             # (preview cyan is gone; without selection it looks like "no change").
             try:
                 if cmds.objExists(new_node):
-                    from core.replace_manager import ReplaceManager
+                    from geopicker import ReplaceManager
                     ReplaceManager._ensure_node_visible(new_node)
                     cmds.select(new_node, replace=True, noExpand=True)
             except Exception:
@@ -1409,13 +2465,10 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
                 for s in shapes:
                     fc += int(cmds.polyEvaluate(s, face=True) or 0)
                 if fc:
-                    face_info = u" ({0} 面)".format(fc)
+                    face_info = u" ({0} faces)".format(fc)
             except Exception:
                 pass
 
-            self._status_label.set_ok(
-                u"已替换为 {0}{1}".format(new_node.split("|")[-1], face_info)
-            )
 
             self._replaced_nodes.add(new_node)
 
@@ -1437,7 +2490,6 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
                 def _deferred_last_finish():
                     try:
                         self._finish_batch_queue()
-                        self._status_label.set_ok(u"所有模型已处理完毕")
                     finally:
                         self._confirm_busy = False
                         self._block_preview_click = False
@@ -1562,11 +2614,6 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
                         self._deferred_restore_and_release,
                         lowestPriority=True,
                     )
-                self._status_label.set_info(
-                    u"请选择 {0} 的简化版本".format(
-                        self._gen_batch[next_pos]["short_name"]
-                    )
-                )
                 return
         elif self._batch_list:
             next_idx = self._current_idx + 1
@@ -1584,11 +2631,6 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
                         self._deferred_restore_and_release,
                         lowestPriority=True,
                     )
-                self._status_label.set_info(
-                    u"请选择 {0} 的简化版本".format(
-                        self._batch_list[next_idx]["short_name"]
-                    )
-                )
                 return
 
         if not self._confirm_busy:
@@ -1597,7 +2639,6 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             cmds.evalDeferred(
                 self._deferred_restore_and_release, lowestPriority=True
             )
-            self._status_label.set_ok(u"所有模型已处理完毕")
 
     def _show_from_cache(self):
         """Display cached LOD results for the current batch_list item.
@@ -1613,7 +2654,6 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         item = self._batch_list[idx]
         node = item["long_name"]
         self._lod_view.reset_all(clear_selection=False)
-        any_cached = False
         for p in self._plugins:
             pid = p["meta"]["id"]
             fbx_path = self._cache_mgr.get(node, pid)
@@ -1623,14 +2663,6 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             if fbx_path:
                 panel.set_status("done")
                 panel.load_fbx(fbx_path)
-                any_cached = True
-        try:
-            if any_cached:
-                self._status_label.set_ok(u"已选择: {0}".format(item["short_name"]))
-            else:
-                self._status_label.set_dim(u"未找到缓存，请先点击生成")
-        except RuntimeError:
-            pass
 
     def _on_cleanup(self):
         """
@@ -1647,7 +2679,7 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             # Preview reference / DAG
             if self._preview_mgr is not None:
                 try:
-                    self._preview_mgr.clear()
+                    self._preview_mgr.destroy(restore_source=True)
                 except Exception:
                     pass
 
@@ -1659,7 +2691,7 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
                     cmds.delete(name)
                 except Exception as e:
                     cmds.warning(
-                        u"[GeoPicker] 清理 Originals 失败: {0}".format(e)
+                        u"[GeoPicker] Failed to clean Originals: {0}".format(e)
                     )
 
             # Disk cache index + cached FBX paths
@@ -1704,24 +2736,6 @@ class GeoPickerDock(MayaQWidgetDockableMixin, QtWidgets.QWidget):
                 self._progress_strip.clear()
             except Exception:
                 pass
-            try:
-                self._status_label.set_dim(u"已清理（缓存 / Originals / 临时文件）")
-            except RuntimeError:
-                pass
         finally:
             self._suppress_watcher = _prev
 
-    @staticmethod
-    def _nav_button(text):
-        btn = QtWidgets.QPushButton(text)
-        btn.setFixedSize(26, 22)
-        btn.setStyleSheet(
-            "QPushButton {{ background: {bg}; color: {fg}; border: 1px solid {sep};"
-            " border-radius: 3px; font-size: 12px; }}"
-            "QPushButton:hover {{ background: {bh}; }}"
-            "QPushButton:disabled {{ color: {ff}; border-color: {sep}; }}".format(
-                bg=_BG_BTN, bh=_BG_BTN_HOVER, fg=_FG_MAIN,
-                ff=_FG_FAINT, sep=_SEP
-            )
-        )
-        return btn

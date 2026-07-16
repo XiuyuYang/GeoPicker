@@ -2,7 +2,3 @@
 __pycache__/
 work/
 temp/
-
-# bridge_io runtime (requests/responses/screenshots)
-bridge_io/inbox/
-bridge_io/outbox/

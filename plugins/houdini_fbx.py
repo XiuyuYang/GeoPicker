@@ -23,11 +23,14 @@ import sys
 import subprocess
 import maya.cmds as cmds
 
+from geopicker import as_text_path, ensure_dir, restore_maya_selection, safe_node_filename
+
 PLUGIN_META = {
     "id":      "houdini_fbx",
     "name":    "Houdini FBX Reduce",
-    "version": "1.3",
+    "version": "1.4",
     "author":  "GeoPicker",
+    "runner":  "external",
 }
 
 HOUDINI_BIN = r"D:/Program Files/Side Effects Software/Houdini 21.0.631/bin"
@@ -37,9 +40,7 @@ DEFAULT_PCT = 20.0
 
 def _tool_root():
     """Return the GeoPicker project root directory."""
-    this = __file__
-    if isinstance(this, bytes):
-        this = this.decode(sys.getfilesystemencoding() or "mbcs")
+    this = as_text_path(__file__)
     return os.path.dirname(os.path.dirname(os.path.abspath(this)))
 
 
@@ -116,7 +117,7 @@ def _maya_to_obj(source_node, out_obj):
         # Ensure the OBJ export plugin is loaded
         if not cmds.pluginInfo("objExport", query=True, loaded=True):
             cmds.loadPlugin("objExport")
-        from core.export_utils import freeze_source_for_external_tool
+        from geopicker import freeze_source_for_external_tool
         temp = freeze_source_for_external_tool(source_node)
         if not temp:
             return False
@@ -139,17 +140,10 @@ def _maya_to_obj(source_node, out_obj):
                 cmds.delete(temp)
             except Exception:
                 pass
-        try:
-            existing = [n for n in saved_sel if cmds.objExists(n)]
-            if existing:
-                cmds.select(existing, replace=True, noExpand=True)
-            else:
-                cmds.select(clear=True)
-        except Exception:
-            pass
+        restore_maya_selection(saved_sel)
 
 
-def _obj_to_fbx(obj_path, out_fbx, source_node=None):
+def _obj_to_fbx(obj_path, out_fbx):
     """Import OBJ into Maya, export selected geometry as FBX, then clean up.
 
     The user's Maya selection is preserved across this call.
@@ -171,7 +165,7 @@ def _obj_to_fbx(obj_path, out_fbx, source_node=None):
         new_nodes      = list(after - before)
         new_transforms = [n for n in new_nodes
                           if cmds.nodeType(n) == "transform"]
-        from core.export_utils import flatten_preview_export_root
+        from geopicker import flatten_preview_export_root
         if new_transforms:
             flat = flatten_preview_export_root(new_transforms[0])
             new_transforms = [flat]
@@ -185,14 +179,7 @@ def _obj_to_fbx(obj_path, out_fbx, source_node=None):
         cmds.warning("[GeoPicker] OBJ->FBX failed: %s" % e)
         return False
     finally:
-        try:
-            existing = [n for n in saved_sel if cmds.objExists(n)]
-            if existing:
-                cmds.select(existing, replace=True, noExpand=True)
-            else:
-                cmds.select(clear=True)
-        except Exception:
-            pass
+        restore_maya_selection(saved_sel)
 
 
 # ---------------------------------------------------------------------------
@@ -269,67 +256,77 @@ def _make_hython_script(hip_path, obj_in_path, obj_out_path, pct):
 
 
 # ---------------------------------------------------------------------------
-# Main entry point
+# Main entry points (external runner: prepare → hython → finalize)
 # ---------------------------------------------------------------------------
 
-def generate_simplified(source_node, work_dir, options=None):
+def prepare_job(source_node, work_dir, options=None):
+    """
+    Main-thread: export OBJ + write hython script.
+    Returns a job dict for LodManager (cmd runs out-of-process).
+    """
     if options is None:
         options = {}
-    pct  = float(options.get("percentage", DEFAULT_PCT))
+    pct = float(options.get("percentage", DEFAULT_PCT))
 
-    # Align with maya_polyreduce: decode work_dir and ensure it exists.
-    try:
-        text_type = unicode  # noqa: F821
-    except NameError:
-        text_type = str
-    if work_dir is not None and not isinstance(work_dir, text_type):
-        import sys
-        enc = sys.getfilesystemencoding() or "utf-8"
-        try:
-            work_dir = work_dir.decode(enc, "replace")
-        except Exception:
-            work_dir = text_type(work_dir)
-    if work_dir and not os.path.isdir(work_dir):
-        try:
-            os.makedirs(work_dir)
-        except Exception as e:
-            cmds.warning("[GeoPicker] Houdini: cannot create work_dir: %s" % e)
-            return None
+    work_dir = ensure_dir(as_text_path(work_dir))
+    safe = safe_node_filename(source_node)
 
-    short = source_node.split("|")[-1]
-    safe  = u"".join(c if c.isalnum() or c in u"_-" else u"_"
-                     for c in short)
+    in_obj = os.path.join(work_dir, u"%s_hou_input.obj" % safe)
+    obj_out = os.path.join(work_dir, u"%s_houdini.obj" % safe)
+    out_fbx = os.path.join(work_dir, u"%s_houdini.fbx" % safe)
+    tmp_py = os.path.join(work_dir, u"%s_houdini.py" % safe)
 
-    in_obj  = os.path.join(work_dir, u"%s_hou_input.obj"  % safe)
-    obj_out = os.path.join(work_dir, u"%s_houdini.obj"    % safe)
-    out_fbx = os.path.join(work_dir, u"%s_houdini.fbx"    % safe)
-    tmp_py  = os.path.join(work_dir, u"%s_houdini.py"     % safe)
-
-    # ---- 1. Export Maya mesh to OBJ (file SOP can read OBJ, not FBX) ----
     if not _maya_to_obj(source_node, in_obj):
-        cmds.warning("[GeoPicker] Houdini: failed to export source mesh to OBJ")
-        return None
+        raise RuntimeError("Houdini: failed to export source mesh to OBJ")
 
-    # ---- 2. Write and run hython script ----
     hip = _hipnc_path()
     script = _make_hython_script(hip, in_obj, obj_out, pct)
-    try:
-        import codecs
-        with codecs.open(tmp_py, "w", encoding="utf-8") as f:
-            f.write(script)
-    except Exception as e:
-        cmds.warning("[GeoPicker] Houdini: could not write temp script: %s" % e)
-        return None
+    import codecs
+    with codecs.open(tmp_py, "w", encoding="utf-8") as f:
+        f.write(script)
 
+    return {
+        "cmd": [HYTHON, tmp_py],
+        "env": _houdini_env(),
+        "ok_token": "HOUDINI_OK",
+        "obj_out": obj_out,
+        "out_fbx": out_fbx,
+        "cleanup": [
+            in_obj,
+            obj_out,
+            tmp_py,
+            in_obj.replace(".obj", ".mtl"),
+        ],
+    }
+
+
+def finalize_job(job):
+    """Main-thread: OBJ → FBX and cleanup intermediates."""
+    obj_out = job.get("obj_out")
+    out_fbx = job.get("out_fbx")
+    if not obj_out or not os.path.isfile(obj_out):
+        raise RuntimeError("Houdini: OBJ output not found: %s" % obj_out)
+    if not _obj_to_fbx(obj_out, out_fbx):
+        raise RuntimeError("Houdini: OBJ->FBX conversion failed")
+    for f in job.get("cleanup") or []:
+        try:
+            if f and os.path.isfile(f):
+                os.remove(f)
+        except OSError:
+            pass
+    return out_fbx
+
+
+def generate_simplified(source_node, work_dir, options=None):
+    """Blocking fallback (prepare + hython + finalize)."""
+    job = prepare_job(source_node, work_dir, options)
+    _NO_WINDOW = 0x08000000
     try:
-        # CREATE_NO_WINDOW (0x08000000) prevents a Windows console window
-        # from popping up when hython.exe is launched.
-        _NO_WINDOW = 0x08000000
         proc = subprocess.Popen(
-            [HYTHON, tmp_py],
+            job["cmd"],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            env=_houdini_env(),
+            env=job.get("env"),
             creationflags=_NO_WINDOW,
         )
         out, err = proc.communicate()
@@ -339,44 +336,17 @@ def generate_simplified(source_node, work_dir, options=None):
 
     out_text = out.decode("utf-8", errors="replace") if out else ""
     err_text = err.decode("utf-8", errors="replace") if err else ""
-
-    if proc.returncode != 0:
+    if proc.returncode != 0 or "HOUDINI_OK" not in out_text:
         cmds.warning(
             "[GeoPicker] Houdini: hython failed (exit %d).\nstdout: %s\nstderr: %s"
             % (proc.returncode, out_text[:600], err_text[:600])
         )
         return None
-
-    if "HOUDINI_OK" not in out_text:
-        cmds.warning(
-            "[GeoPicker] Houdini: script did not signal success.\nstdout: %s\nstderr: %s"
-            % (out_text[:400], err_text[:400])
-        )
+    try:
+        return finalize_job(job)
+    except Exception as e:
+        cmds.warning("[GeoPicker] Houdini: finalize failed: %s" % e)
         return None
-
-    if not os.path.isfile(obj_out):
-        cmds.warning("[GeoPicker] Houdini: OBJ output not found: %s" % obj_out)
-        return None
-
-    # ---- 3. Convert reduced OBJ back to FBX via Maya ----
-    if not _obj_to_fbx(obj_out, out_fbx, source_node=source_node):
-        cmds.warning("[GeoPicker] Houdini: OBJ->FBX conversion failed")
-        return None
-
-    # ---- Cleanup intermediates ----
-    for f in [in_obj, obj_out, tmp_py]:
-        try:
-            os.remove(f)
-        except OSError:
-            pass
-    # Also clean up the .mtl file Maya generates alongside the OBJ
-    for f in [in_obj.replace(".obj", ".mtl")]:
-        try:
-            os.remove(f)
-        except OSError:
-            pass
-
-    return out_fbx
 
 
 def cleanup(work_dir):
