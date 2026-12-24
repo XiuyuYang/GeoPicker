@@ -6,8 +6,10 @@ Drop a `.py` file into `plugins/` (do not start the name with `_`). Plugins are 
 
 | Item | Meaning |
 |------|---------|
-| `PLUGIN_META` | Required: `id`, `name`. Optional: `version`, `author`, `runner` |
+| `PLUGIN_META` | Required: `id`, `name`. Optional: `version`, `author`, `runner`, `order`, `description` |
 | `runner` | `mayapy` (default) or `external` |
+| `order` | Optional number controlling panel order (lower = left/top first; default `100`) |
+| `description` | Optional panel tooltip explaining the algorithm |
 | Return value | Absolute path to an output **FBX** |
 | Percentage | `options["percentage"]` = face **keep** percent (higher = more faces) |
 | Output name | Framework sets `options["_output_stem"]` — use it for the FBX filename (do not rely only on the imported Maya node name) |
@@ -15,11 +17,44 @@ Drop a `.py` file into `plugins/` (do not start the name with `_`). Plugins are 
 
 Parallelism: up to 4 workers by default (`GEOPICKER_MAX_WORKERS`). Each `mayapy` process may consume a Maya license.
 
+## Built-in plugins
+
+| Order | Path | Id | Algorithm |
+|-------|------|----|-----------|
+| 10 | `maya_polyreduce.py` | `maya_polyreduce` | Maya PolyReduce balanced edge collapse |
+| 20 | `maya_polyreduce_hard.py` | `maya_polyreduce_hard` | Maya PolyReduce hard-surface preset (borders, hard/crease edges, UV borders, quad weight) |
+| 30 | `maya_remesh.py` | `maya_remesh` | Maya polyRemesh adaptive planar remeshing (approx. edge length from keep %) |
+| 40 | `houdini_fbx.py` | `houdini_fbx` | Houdini PolyReduce 2.0 balanced |
+| 50 | `houdini_hard_surface.py` | `houdini_hard_surface` | Houdini PolyReduce 2.0 hard-surface preset (quads, boundary/UV-seam weights) |
+
+Maya plugins share `_maya_reduce_common.py`; Houdini plugins share `_houdini_common.py`.
+Files starting with `_` are helpers and are not loaded as plugins. Each Houdini plugin uses its own temp-file suffix tag so parallel jobs do not collide.
+
+Maya `polyRemesh` collapses planar hard-surface regions aggressively and does not honour an exact target triangle count, so `maya_remesh` estimates an approximate `maxEdgeLength` from the mesh surface area and the keep-% face budget.
+
+Maya's PolyReduce boundary/hard-edge/crease/map-border flags only change behaviour meaningfully once their `*Weight` values are non-zero, so `maya_polyreduce_hard` sets all four weights to `1.0` alongside `compactness=0.5`.
+
+## Per-object keep percentage
+
+The header keep-% spinbox edits only the **current queue item**. Other queued objects keep their own percentages until you click **Generate**; the value shown at Generate time is snapshotted as the global percentage for the entire batch. Navigating the queue restores each item's slider value, and Retry uses that item's percentage.
+
 ## Launch
 
+Windows and Linux are both supported (Maya 2020 Python 2.7 / Maya 2024 Python 3):
+
 ```python
-execfile(r"d:\Work\GeoPicker\geopicker.py")
+# Maya 2024 / Python 3
+p = "/path/to/GeoPicker/geopicker.py"
+g = {"__name__": "__main__", "__file__": p}
+exec(compile(open(p, encoding="utf-8").read(), p, "exec"), g)
+
+# Maya 2020 / Python 2
+execfile("/path/to/GeoPicker/geopicker.py")
 ```
+
+Optional environment overrides: `GEOPICKER_ROOT`, `GEOPICKER_WORK_DIR`,
+`GEOPICKER_MAYAPY`, `GEOPICKER_HYTHON`. If Houdini is not in a standard
+install location, set `HFS` (Linux/macOS) or `GEOPICKER_HYTHON`.
 
 ## 1. Maya Python (`runner: mayapy`)
 
@@ -151,6 +186,7 @@ Reference: `plugins/houdini_fbx.py` (hipnc: `resources/polyreduce.hipnc`).
 ## Debugging tips
 
 1. Ship one plugin first and confirm `is_available()` is true.
-2. In Maya run `execfile(r"d:\Work\GeoPicker\geopicker.py")` and check Script Editor for `Loaded plugin: ...`.
+2. In Maya run `execfile("/path/to/GeoPicker/geopicker.py")` and check Script Editor for `Loaded plugin: ...`.
 3. On mayapy failure, the panel shows the worker error; also check `_jobs/*_result.json` under the work dir.
-4. Work files live under the system temp folder: `GeoPicker_work`.
+4. Work files live under the system temp folder: `GeoPicker_work` on Windows,
+   `GeoPicker_work_<uid>` on Linux/macOS, or `GEOPICKER_WORK_DIR` if set.

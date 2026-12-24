@@ -23,6 +23,45 @@ except NameError:
     _TEXT = str
 
 
+def _import_path(path):
+    """imp.load_source() takes bytes on Python 2 and str on Python 3."""
+    if sys.version_info[0] >= 3:
+        return path if isinstance(path, _TEXT) else _TEXT(path)
+    if isinstance(path, bytes):
+        return path
+    return path.encode(sys.getfilesystemencoding() or "utf-8")
+
+
+def _load_source_module(module_name, path):
+    base, ext = os.path.splitext(path)
+    if ext.lower() in (".pyc", ".pyo"):
+        source = base + ".py"
+        if os.path.isfile(source):
+            path = source
+    if sys.version_info[0] >= 3:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            module_name, _import_path(path)
+        )
+        if spec is None or spec.loader is None:
+            raise ImportError("cannot load plugin: %s" % repr(path))
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[module_name] = module
+        try:
+            spec.loader.exec_module(module)
+        except Exception:
+            sys.modules.pop(module_name, None)
+            raise
+        return module
+    import imp
+    module = imp.load_source(module_name, _import_path(path))
+    try:
+        module.__file__ = _import_path(path)
+    except Exception:
+        pass
+    return module
+
+
 def _write_result(path, payload):
     folder = os.path.dirname(path)
     if folder and not os.path.isdir(folder):
@@ -88,7 +127,6 @@ def main(argv):
     exit_code = 0
     try:
         import maya.cmds as cmds
-        import imp
 
         if not cmds.pluginInfo("fbxmaya", query=True, loaded=True):
             cmds.loadPlugin("fbxmaya")
@@ -110,15 +148,17 @@ def main(argv):
         root = _pick_root(cmds)
 
         module_name = "geopicker_mayapy_plugin_%s" % os.path.splitext(os.path.basename(plugin_path))[0]
-        if isinstance(plugin_path, _TEXT):
-            plugin_bytes = plugin_path.encode(sys.getfilesystemencoding() or "mbcs")
-        else:
-            plugin_bytes = plugin_path
-        module = imp.load_source(module_name, plugin_bytes)
+        module = _load_source_module(module_name, plugin_path)
 
         fbx_path = module.generate_simplified(root, work_dir, options)
         if not fbx_path or not os.path.isfile(fbx_path):
             raise RuntimeError("plugin did not produce FBX: %s" % repr(fbx_path))
+
+        try:
+            from geopicker import write_viewer_mesh_cache_from_fbx
+            write_viewer_mesh_cache_from_fbx(fbx_path)
+        except Exception:
+            pass
 
         _write_result(result_path, {"ok": True, "fbx_path": fbx_path})
     except Exception as e:
